@@ -4,23 +4,93 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>J-Board</title>
-  <style>
-    :root { color-scheme: light dark; }
-    body {
-      margin: 0; min-height: 100vh; display: grid; place-items: center;
-      font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
-      background: #f7f7f8; color: #1d1d1f;
-    }
-    @media (prefers-color-scheme: dark) { body { background: #161618; color: #f2f2f2; } }
-    main { text-align: center; padding: 16px; }
-    h1 { font-size: 2.5rem; margin: 0 0 .5rem; }
-    p { margin: 0; opacity: .7; }
-  </style>
+  <meta name="description" content="카페 스타일 간단 게시판">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f8a5b'/%3E%3Ctext x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='700'%3EJ%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <main>
-    <h1>J-Board</h1>
-    <p>준비 거의 다 됐어요</p>
-  </main>
+  <header class="cafe-header">
+    <div class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="topbar-home" href="#/">J-Board</a>
+        <div class="topbar-right">
+          <nav class="auth-nav" id="auth-nav" aria-label="회원 메뉴"></nav>
+        </div>
+      </div>
+    </div>
+    <div class="banner">
+      <div class="wrap">
+        <a class="banner-title" href="#/">J-Board</a>
+        <p class="banner-desc">함께 이야기 나누는 작은 커뮤니티</p>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap layout">
+    <aside class="sidebar">
+      <section class="side-box cafe-info">
+        <div class="cafe-avatar" aria-hidden="true">J</div>
+        <div>
+          <strong class="cafe-name">J-Board</strong>
+          <p class="cafe-since">since 2026.11</p>
+        </div>
+        <dl class="cafe-stats" id="cafe-stats"></dl>
+      </section>
+
+      <a class="btn btn-primary btn-write" href="#/write">글쓰기</a>
+
+      <nav class="side-box menu" aria-label="게시판 메뉴">
+        <ul id="board-menu"></ul>
+      </nav>
+
+      <nav class="side-box menu chat-menu" aria-label="채팅 메뉴">
+        <ul>
+          <li><a href="#/chat" id="chat-link"><span>💬 채팅</span></a></li>
+        </ul>
+      </nav>
+
+      <!-- 관리자에게만 보인다 (관리자 여부는 서버 is_admin()이 판단) -->
+      <nav class="side-box menu admin-menu" aria-label="관리자 메뉴" id="admin-menu" hidden>
+        <ul>
+          <li><a href="#/admin" id="admin-link"><span>⚙️ 관리자</span></a></li>
+        </ul>
+      </nav>
+
+      <!-- 게임(TGame)은 TTT001의 claude/TGame 브랜치에서 만들어 game/ 폴더로 배포한다 -->
+      <nav class="side-box menu game-menu" aria-label="게임 메뉴">
+        <p class="menu-title">게임</p>
+        <ul>
+          <li><a href="game/">🎮 게임 모음</a></li>
+          <li><a href="game/ttt/">틱택토</a></li>
+          <li><a href="game/sudoku/">스도쿠</a></li>
+        </ul>
+      </nav>
+    </aside>
+
+    <main class="content" id="view" tabindex="-1">
+      <p class="loading">불러오는 중…</p>
+    </main>
+  </div>
+
+  <footer class="footer">
+    <div class="wrap">J-Board · GitHub Pages + Supabase</div>
+  </footer>
+
+  <dialog id="password-dialog" class="dialog">
+    <form method="dialog" id="password-form">
+      <h2 class="dialog-title" id="password-title">비밀번호 확인</h2>
+      <p class="dialog-desc">글이나 댓글을 쓸 때 정한 비밀번호를 입력해 주세요.</p>
+      <input type="password" id="password-input" class="input" autocomplete="off" aria-label="비밀번호" required>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="password-cancel">취소</button>
+        <button type="submit" class="btn btn-primary">확인</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="vendor/supabase-2.119.0.js"></script>
+  <script type="module" src="js/app.js"></script>
 </body>
 </html>

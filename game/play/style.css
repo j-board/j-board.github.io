@@ -1,0 +1,51 @@
+/* 같이 하기 방 (스도쿠·사다리 스타일 위에 덧붙임) */
+.bar .title-sub { display: block; font-size: .7rem; font-weight: 400; color: var(--muted); }
+.share { white-space: nowrap; }
+.lobby { display: grid; gap: 14px; margin-top: 4px; }
+.lobby .intro { margin: 0; color: var(--muted); line-height: 1.6; text-align: center; }
+
+/* 대기실 */
+.room-wait { display: grid; gap: 16px; }
+.room-wait h3 { margin: 0; font-size: .85rem; color: var(--muted); text-align: left; }
+.game-pick { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.level-pick small { display: block; font-size: .7rem; font-weight: 400; opacity: .8; }
+.game-card {
+  display: grid; gap: 4px; justify-items: center; padding: 14px 8px; border-radius: 14px; cursor: pointer;
+  border: 2px solid var(--line); background: var(--bg); font: inherit; color: var(--ink); transition: transform .12s, border-color .15s;
+}
+.game-card .emoji { font-size: 1.8rem; }
+.game-card b { font-size: 1rem; }
+.game-card small { color: var(--muted); font-size: .72rem; line-height: 1.35; }
+.game-card[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.game-card:disabled { cursor: default; opacity: 1; }
+.game-card:not(:disabled):active { transform: scale(.97); }
+.invite {
+  display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 13px 0; border-radius: 12px;
+  font: inherit; font-weight: 700; cursor: pointer; border: 2px dashed var(--accent); background: none; color: var(--accent);
+}
+.wait-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.wait-list li {
+  display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: .9rem;
+  background: var(--bg); border: 1px solid var(--line); animation: rise .3s ease-out;
+}
+.wait-list li.away { opacity: .45; }
+.wait-list .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+.lost { display: grid; gap: 12px; text-align: center; }
+
+/* 스도쿠 결과 창 버튼 */
+.done-actions button {
+  font: inherit; padding: 10px 18px; border-radius: 10px; border: 0; cursor: pointer; background: var(--accent); color: #fff;
+}
+.done-actions button.secondary { background: var(--peer); color: var(--ink); }
+.done-actions button[hidden] { display: none; }
+/* 머리줄: 뒤로 가기(‹)는 버튼 */
+.bar button.back { border: 0; background: none; cursor: pointer; font: inherit; font-size: 2rem; line-height: 1; color: var(--muted); padding: 4px 8px; }
+.bar { grid-template-columns: 44px 1fr auto; }
+/* 처음 화면 방 이름 입력, 대기실 방 이름 */
+.room-form { display: grid; gap: 8px; }
+.room-form input {
+  font: inherit; font-size: 1.05rem; padding: 12px 14px; border-radius: 12px; text-align: center;
+  border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+}
+.room-name { margin: -8px 0 0; color: var(--muted); font-size: .85rem; }
+.room-name b { color: var(--ink); }
