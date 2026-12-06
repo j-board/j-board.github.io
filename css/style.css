@@ -76,7 +76,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-danger { color: var(--danger); }
 .btn-ghost { border-color: transparent; color: var(--text-sub); }
 .btn-small { height: 28px; padding: 0 10px; font-size: 12px; }
-.btn-write { height: 44px; font-size: 15px; }
 .btn:focus-visible, .input:focus-visible, a:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .input { width: 100%; height: 38px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); }
 textarea.input { height: auto; min-height: 280px; padding: 12px; resize: vertical; line-height: 1.6; }
@@ -89,22 +88,40 @@ textarea.input { height: auto; min-height: 280px; padding: 12px; resize: vertica
 .search { display: flex; gap: 6px; }
 .search .input { width: 200px; height: 32px; }
 .search .btn { height: 32px; }
+.search .list-write { display: inline-flex; align-items: center; white-space: nowrap; } /* 검색 옆 글쓰기 단추 (작업 로그 54장) */
 
-.post-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.post-table th { font-weight: 400; color: var(--text-sub); font-size: 12px; padding: 10px 6px; border-bottom: 1px solid var(--line); }
-.post-table td { padding: 11px 6px; border-bottom: 1px solid var(--line); text-align: center; color: var(--text-sub); font-size: 13px; font-variant-numeric: tabular-nums; }
-.post-table td.col-title { text-align: left; color: var(--text); font-size: 14px; }
-.col-no { width: 70px; } .col-author { width: 110px; } .col-date { width: 90px; } .col-views { width: 60px; }
-.post-table tr:hover td { background: #fafafa; }
-.post-table tr.notice td { background: var(--notice-bg); }
-.post-title-link { display: inline; overflow-wrap: anywhere; }
-.post-title-link:hover { text-decoration: underline; }
-.notice tr .post-title-link, .notice .post-title-link { font-weight: 700; }
+/* 글 목록 카드 (2026-12-02, 작업 로그 10장): 제목 링크가 카드 전체를 덮어서 카드 어디를 눌러도 글로 간다 */
+.post-list { list-style: none; margin: 0; padding: 0; }
+.post-card { position: relative; display: flex; align-items: center; gap: 16px; padding: 14px 12px; border-bottom: 1px solid var(--line); transition: background .12s; }
+.post-card:hover { background: #f7f9f8; }
+.post-card:active { background: #eef4f0; }
+.post-card.notice { background: var(--notice-bg); }
+.post-card.notice:hover { background: #eef7f1; }
+.post-card-body { flex: 1; min-width: 0; }
+.post-card-title { font-size: 15px; line-height: 1.45; color: var(--text); word-break: keep-all; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.post-card-title .tag-notice, .post-card-title .board-label { margin-right: 6px; vertical-align: 1px; }
+.post-title-link { color: inherit; font-weight: 600; }
+.post-title-link::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: var(--radius); } /* 썸네일(position: relative)보다 위에 깔려야 사진을 눌러도 글로 간다 */
+.post-card:hover .post-title-link { text-decoration: underline; text-underline-offset: 3px; }
+.post-title-link:focus-visible { outline: none; }
+.post-title-link:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
+.notice .post-title-link { font-weight: 700; }
+.post-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 0; margin-top: 6px; color: var(--text-sub); font-size: 12px; font-variant-numeric: tabular-nums; }
+.post-card-meta > span + span::before { content: "·"; margin: 0 6px; color: var(--line-strong); }
+.meta-author { color: #555; }
+.post-thumb { position: relative; flex: none; width: 104px; height: 78px; border-radius: 8px; overflow: hidden; background: #eef1ef; display: grid; place-items: center; }
+.post-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #eef1ef; }
+.post-thumb.no-image { background: linear-gradient(135deg, #f3f6f4, #e9efeb); }
+.thumb-icon { color: #b7c4bc; display: grid; }
+.thumb-icon svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.notice .post-thumb.no-image { background: var(--brand-soft); }
+.notice .thumb-icon { color: var(--brand); opacity: .6; }
 .tag-notice { display: inline-block; font-size: 11px; font-weight: 700; color: var(--brand); border: 1px solid var(--brand); border-radius: 3px; padding: 0 5px; line-height: 18px; }
-.board-label { color: var(--text-sub); font-size: 12px; margin-right: 6px; }
+.board-label { display: inline-block; color: var(--brand-dark); background: var(--brand-soft); font-size: 11px; font-weight: 600; border-radius: 3px; padding: 0 6px; line-height: 18px; }
 .comment-count { color: var(--danger); font-weight: 700; font-size: 12px; margin-left: 4px; }
 .badge-new { display: inline-block; background: var(--new); color: #fff; font-size: 10px; font-weight: 700; border-radius: 3px; padding: 0 4px; line-height: 15px; margin-left: 4px; vertical-align: 1px; }
-.post-meta-mobile { display: none; }
+.post-empty { border-bottom: 1px solid var(--line); }
 .empty { text-align: center; color: var(--text-sub); padding: 60px 0; }
 
 .list-foot { display: flex; justify-content: flex-end; margin-top: 14px; }
@@ -126,6 +143,8 @@ textarea.input { height: auto; min-height: 280px; padding: 12px; resize: vertica
 /* 댓글 */
 .comments { margin-top: 18px; background: #fafafa; border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
 .comments-title { font-size: 15px; margin: 0 0 8px; }
+/* 댓글 자리에 붙는 채팅은 감싼 상자 여백을 줄여 대화가 더 많이 보이게 (2026-12-05 채팅오토스크롤, 작업 로그 48장) */
+.comments.post-chat { padding: 8px 10px; }
 .comments-title em { color: var(--danger); font-style: normal; }
 .comment-list { list-style: none; margin: 0; padding: 0; }
 .comment { display: grid; grid-template-columns: 32px 1fr auto; gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--line); }
@@ -141,6 +160,37 @@ textarea.input { height: auto; min-height: 280px; padding: 12px; resize: vertica
 
 /* ── 글쓰기 ───────────────────────────── */
 .write-title { font-size: 20px; margin: 0 0 18px; padding-bottom: 14px; border-bottom: 2px solid var(--text); }
+.write-title .write-board { font-size: 15px; font-weight: 400; color: var(--text-sub); }
+/* 글쓰기 제목 줄: 왼쪽에 "글쓰기 · 게시판", 오른쪽에 글 형식 고르기 (작업 로그 27장) */
+.write-head { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; margin: 0 0 18px; padding-bottom: 14px; border-bottom: 2px solid var(--text); }
+.write-head .write-title { margin: 0; padding: 0; border: 0; }
+.post-type-choice { display: inline-flex; flex-wrap: wrap; gap: 2px; border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px; margin: 0; background: #fff; min-width: 0; }
+.post-type-option { position: relative; cursor: pointer; }
+.post-type-option input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.post-type-option span { display: block; padding: 6px 14px; border-radius: 999px; font-size: 13px; white-space: nowrap; color: var(--text-sub); }
+.post-type-option input:checked + span { background: var(--brand); color: #fff; font-weight: 700; }
+.post-type-option input:focus-visible + span { outline: 2px solid var(--brand); outline-offset: 2px; }
+.post-type-fixed { font-size: 13px; color: var(--text-sub); border: 1px solid var(--line-strong); border-radius: 999px; padding: 5px 12px; white-space: nowrap; }
+.post-type-hint { margin: -8px 0 14px; font-size: 13px; color: var(--text-sub); }
+.post-type-mark { margin-left: 4px; font-size: .9em; }
+/* 글 형식 2단계 (R0010 뒤): 채팅 글 쓰기·채팅 글 화면·채팅 모음 */
+.field[hidden], .jb-ed-note[hidden] { display: none; }
+.chat-title-field .hint { color: var(--text-sub); font-weight: 400; font-size: 12px; }
+.chat-title-note { margin: 6px 0 0; font-size: 12px; color: var(--text-sub); }
+.chat-post .chat-post-room { border-top: 0; padding-top: 0; }
+.chat-post .chat-post-room > .post-title { margin-bottom: 8px; }
+.chat-post .post-chat .chat-room-head .board-title { font-size: 20px; }
+.chat-post .post-chat .chat-room-head { border-bottom: 0; }
+.chat-post-info { margin-top: 12px; font-size: 13px; }
+.room-name .board-label { flex: none; }
+.room-kind { font-size: 11px; font-weight: 600; color: var(--text-sub); border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 7px; line-height: 18px; }
+.comment-form .jb-ed { border-color: var(--line); }
+/* 글 형식 3단계 (R0011 뒤): 오락실 글은 댓글 대신 채팅 — 예전 댓글은 채팅 위에 접어서 읽기만, 게임 화면 채팅과 같다는 안내 */
+.old-comments > summary { cursor: pointer; font-size: 14px; font-weight: 700; }
+.old-comments > summary em { color: var(--brand); font-style: normal; }
+.old-comments-note { font-weight: 400; font-size: 12px; color: var(--text-sub); }
+.old-comments .comment-list { margin-top: 8px; }
+.old-comments + .post-chat { margin-top: 12px; }
 .form-grid { display: grid; gap: 12px; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .field label { display: block; font-size: 13px; font-weight: 700; margin-bottom: 6px; }
@@ -165,8 +215,22 @@ textarea.input { height: auto; min-height: 280px; padding: 12px; resize: vertica
 .arcade-icon { width: 15px; height: 18px; vertical-align: -3px; margin-right: 5px; }
 
 /* ── 관리자 ───────────────────────────── */
-.admin-menu[hidden] { display: none; }
+#extra-menu[hidden] { display: none; }
 .tag-admin { display: inline-block; font-size: 11px; font-weight: 700; color: #fff; background: #6b5bd2; border-radius: 3px; padding: 0 5px; line-height: 18px; margin-left: 4px; }
+/* 위쪽 회원 메뉴의 "⚙️ 관리자": 누르면 관리자 화면 (왼쪽 관리자 메뉴 대신, 2026-12-03). 휴대폰에서도 누르기 쉽게 조금 크게 */
+.auth-nav a.admin-link { display: inline-flex; align-items: center; gap: 3px; color: #fff; background: #6b5bd2; font-size: 12px; font-weight: 700; margin-left: 6px; padding: 2px 8px; line-height: 20px; border-radius: 10px; text-decoration: none; }
+.auth-nav a.admin-link:hover, .auth-nav a.admin-link:focus-visible { color: #fff; background: #5546b8; text-decoration: none; }
+.auth-nav a.admin-link.active { background: #4a3ca6; box-shadow: 0 0 0 2px #d9d4f6; }
+/* 오락실 게시판 (같이 하기와 연결, 2026-12-03) */
+.arcade-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff8ec; }
+.arcade-help { margin: 0; color: var(--text-sub); font-size: 13px; flex: 1 1 240px; }
+.arcade-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.arcade-actions .arcade-icon, .btn-arcade .arcade-icon { margin-right: 2px; }
+.arcade-go { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin: 0 0 20px; padding: 12px; border: 1px dashed #f2b33d; border-radius: var(--radius); background: #fff8ec; }
+.arcade-go .arcade-room-name { flex: 1; min-width: 0; font-weight: 700; color: #8a5a00; overflow-wrap: anywhere; }
+.arcade-room { color: var(--text-sub); font-size: 13px; overflow-wrap: anywhere; }
+.arcade-note { margin: 0; color: var(--text-sub); }
+.jb-ed-note.arcade-note { color: #9a5b00; }
 .admin-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -4px 0 16px; overflow-x: auto; }
 .admin-tabs a { padding: 8px 14px; color: var(--text-sub); border-bottom: 2px solid transparent; white-space: nowrap; }
 .admin-tabs a.active { color: var(--brand); border-bottom-color: var(--brand); font-weight: 700; }
@@ -186,12 +250,32 @@ textarea.input { height: auto; min-height: 280px; padding: 12px; resize: vertica
 .admin-sub ul { list-style: none; margin: 0 0 8px; padding: 0; }
 .admin-sub li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; }
 .lock { font-size: 11px; margin-left: 4px; }
+/* 채팅형 게시판 표시 (왼쪽 메뉴·관리자 화면·방 목록 제목) */
+.board-icon { display: inline-block; margin-right: 4px; font-size: .95em; }
+.menu li[hidden] { display: none; }
+/* 메뉴 안의 화면 읽기용 글자(.sr-only, position: absolute)가 휴대폰 가로 스크롤 줄 밖으로 나가 쪽 너비를 늘리지 않게 */
+.menu a { position: relative; }
+.board-kind { color: var(--text-sub); }
+/* 관리자: 새 게시판 만들기 (종류 고르기) */
+.board-create { margin-top: 18px; padding: 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); }
+.board-create-title { margin: 0 0 10px; font-size: 15px; }
+.board-create .admin-add { margin-top: 10px; }
+.board-create .admin-help { margin: 8px 0 0; }
+.kind-choice { display: flex; gap: 8px; flex-wrap: wrap; border: 0; margin: 0; padding: 0; }
+.kind-choice legend { font-size: 13px; font-weight: 700; margin-bottom: 6px; padding: 0; }
+.kind-option { flex: 1 1 200px; display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); cursor: pointer; background: #fff; }
+.kind-option:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.kind-option:has(input:focus-visible) { outline: 2px solid var(--brand); outline-offset: 2px; }
+.kind-option input { margin-top: 3px; }
+.kind-option strong { display: block; font-size: 14px; }
+.kind-option small { display: block; color: var(--text-sub); font-size: 12px; margin-top: 2px; }
+.kind-option.disabled { cursor: not-allowed; opacity: .6; }
 .dialog-choice { display: grid; gap: 8px; margin: 8px 0; }
 .dialog-choice label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .dialog-choice select { margin-left: 24px; }
 
 /* ── 알림 ─────────────────────────────── */
-.toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); background: #333; color: #fff; padding: 10px 18px; border-radius: 20px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; max-width: calc(100vw - 32px); text-align: center; }
+.toast { position: fixed; z-index: 1000; left: 50%; bottom: 28px; transform: translate(-50%, 20px); background: #333; color: #fff; padding: 10px 18px; border-radius: 20px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; max-width: calc(100vw - 32px); text-align: center; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
 /* ── 회원가입 / 로그인 ────────────────── */
@@ -222,39 +306,6 @@ textarea.input { height: auto; min-height: 280px; padding: 12px; resize: vertica
 .comment-login:hover { color: var(--brand); }
 .tag-me { display: inline-block; font-size: 11px; font-weight: 700; color: #fff; background: var(--brand); border-radius: 3px; padding: 0 5px; line-height: 18px; margin-left: 4px; }
 
-/* ── 채팅 ─────────────────────────────── */
-.chat-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-sub); font-size: 12px; }
-.chat-status .dot { width: 8px; height: 8px; border-radius: 50%; background: #c4c4c4; }
-.chat-status.online .dot { background: var(--brand); }
-.chat-box { height: min(520px, calc(100vh - 320px)); min-height: 320px; overflow-y: auto; background: #f7f8f9; border: 1px solid var(--line); border-radius: var(--radius); margin-top: 14px; padding: 8px 14px 14px; }
-.chat-more { text-align: center; }
-.chat-more .btn { margin-top: 6px; }
-.chat-more .btn[hidden], .chat-empty[hidden] { display: none; }
-.chat-list { list-style: none; margin: 0; padding: 0; }
-.chat-empty { text-align: center; color: var(--text-sub); padding: 80px 0; margin: 0; }
-.chat-day { text-align: center; margin: 14px 0 6px; }
-.chat-day span { display: inline-block; font-size: 11px; color: var(--text-sub); background: #eceef0; border-radius: 10px; padding: 2px 10px; }
-.chat-msg { display: flex; gap: 8px; margin-top: 10px; align-items: flex-start; }
-.chat-msg .avatar { width: 30px; height: 30px; font-size: 13px; }
-.chat-body { min-width: 0; max-width: 80%; }
-.chat-author { font-size: 12px; font-weight: 700; margin-bottom: 2px; }
-.chat-line { display: flex; align-items: flex-end; gap: 6px; }
-.chat-bubble { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 4px 14px 14px 14px; padding: 7px 12px; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-.chat-time { color: var(--text-sub); font-size: 11px; flex: none; }
-.chat-delete { border: none; background: none; color: var(--text-sub); font-size: 11px; cursor: pointer; padding: 0; flex: none; }
-.chat-delete:hover { color: var(--danger); text-decoration: underline; }
-.chat-msg.mine { justify-content: flex-end; }
-.chat-msg.mine .chat-line { flex-direction: row-reverse; }
-.chat-msg.mine .chat-bubble { background: var(--brand); border-color: var(--brand); color: #fff; border-radius: 14px 4px 14px 14px; }
-.chat-form { display: flex; gap: 6px; align-items: center; margin-top: 10px; }
-.chat-form .input { flex: 1; min-width: 0; }
-.chat-form .writer-info { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#chat-error { margin-top: 4px; }
-.chat-room-head { margin-top: 6px; align-items: center; }
-.chat-room-head .board-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
-.chat-room-tools { display: flex; align-items: center; gap: 10px; }
-.chat-closed { margin: 10px 0 0; padding: 14px; text-align: center; background: #f3f4f5; border: 1px dashed var(--line-strong); border-radius: var(--radius); color: var(--text-sub); }
-
 /* 채팅방 목록 */
 .room-help { color: var(--text-sub); font-size: 13px; margin: 12px 0; }
 .room-create { display: flex; gap: 6px; }
@@ -267,9 +318,6 @@ a.room-item:hover { background: #fafafa; }
 .room-item.disabled { color: var(--text-sub); cursor: not-allowed; }
 .room-name { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
 .room-meta { color: var(--text-sub); font-size: 12px; margin-top: 3px; }
-.room-badge { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 3px; padding: 0 6px; line-height: 18px; border: 1px solid; }
-.room-badge.open { color: var(--brand); border-color: var(--brand); }
-.room-badge.closed { color: #8a8f96; border-color: #c4c7cb; background: #f3f4f5; }
 .room-name .tag-me { margin-left: 0; }
 
 .footer { border-top: 1px solid var(--line); background: var(--surface); color: var(--text-sub); font-size: 12px; padding: 20px 0; text-align: center; }
@@ -280,31 +328,178 @@ a.room-item:hover { background: #fafafa; }
   .auth-card { margin: 4px auto; }
   .banner { padding: 22px 0 20px; }
   .banner-title { font-size: 22px; }
-  /* 사이드바를 풀어서 메뉴 → 글쓰기 → 본문 순서로 배치 */
+  /* 사이드바를 풀어서 메뉴 → 본문 순서로 배치 (메뉴 아래 글쓰기 단추는 2026-12-03에 없앴다) */
   .layout { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
   .sidebar { display: contents; }
   .cafe-info { display: none; }
   .menu { order: 1; }
   .admin-menu { order: 1; align-self: stretch; }
-  .content { order: 3; min-height: 300px; }
+  /* align-self: 본문 상자를 언제나 화면 너비에 맞춘다 (안 그러면 내용에 맞춰 줄거나, 긴 코드 한 줄 때문에 화면보다 넓어진다) */
+  .content { order: 3; min-height: 300px; align-self: stretch; }
   .menu ul { display: flex; overflow-x: auto; padding: 6px; gap: 4px; scrollbar-width: none; }
   .menu li { flex: none; }
   .menu a { padding: 6px 12px; border-radius: 16px; gap: 6px; }
   .menu .menu-all { border: none; margin: 0; padding: 0; }
   .chat-menu { order: 1; align-self: stretch; }
-  .chat-box { height: calc(100vh - 340px); }
-  .chat-body { max-width: 85%; }
   .menu-title { display: none; }
-  .btn-write { order: 2; height: 40px; }
   .content { padding: 16px; }
   .search { width: 100%; }
-  .search .input { flex: 1; width: auto; }
-  .post-table thead, .col-no, .col-author, .col-date, .col-views,
-  .post-table td:not(.col-title) { display: none; }
-  .post-table td.col-title { padding: 12px 2px; }
-  .post-table td.empty { display: table-cell; } /* 글이 없을 때 안내는 모바일에서도 보이게 */
-  .post-meta-mobile { display: block; color: var(--text-sub); font-size: 12px; margin-top: 3px; }
+  .search .input { flex: 1; width: auto; min-width: 0; }
+  .post-card { gap: 12px; padding: 12px 4px; }
+  .post-card-title { font-size: 15px; }
+  .post-thumb { width: 72px; height: 72px; border-radius: 10px; }
+  .thumb-icon svg { width: 24px; height: 24px; }
+  .meta-no { display: none; }
   .form-row { grid-template-columns: 1fr; }
   .comments { padding: 14px; }
+  .comments.post-chat { padding: 6px; }
 }
 .content[aria-busy="true"] { opacity: 0.6; transition: opacity .15s; }
+
+/* ── 휴지통 (관리자만 보는 게시판: 삭제한 글이 모인다. DB 변경 R0007) ── */
+.trash-help { margin: 12px 0 0; padding: 10px 12px; background: var(--bg-soft, #f6f7f8); border: 1px solid var(--line); border-radius: 6px; color: var(--text-sub); font-size: 13px; }
+.trash-card .trash-actions { position: relative; z-index: 2; display: flex; gap: 6px; flex: 0 0 auto; }
+.trash-card .meta-trash { color: #b3261e; }
+.trash-note { margin: 8px 0 0; padding: 10px 12px; background: #fdecea; border: 1px solid #f5c2bd; border-radius: 6px; color: #7a1c15; font-size: 13px; }
+.board-title .board-icon, .post-board .board-icon { margin-right: 4px; }
+@media (max-width: 640px) {
+  .trash-card { flex-wrap: wrap; }
+  .trash-card .trash-actions { width: 100%; justify-content: flex-end; }
+}
+
+/* ── 게시판 상하위 관계: 왼쪽 메뉴 트리 (DB 변경 R0008) ── */
+.menu li { position: relative; }
+.menu ul.sub { margin: 0 0 0 18px; padding: 0; border-left: 1px solid var(--line); }
+.menu ul.sub[hidden] { display: none; }
+.menu ul.sub a { padding-left: 12px; }
+.menu li.has-sub > a { padding-right: 36px; }
+.menu-toggle { position: absolute; top: 4px; right: 6px; width: 26px; height: 26px; border: 0; border-radius: 4px; background: none; color: var(--text-sub); font-size: 12px; line-height: 1; cursor: pointer; }
+.menu-toggle:hover, .menu-toggle:focus-visible { background: var(--bg); color: var(--text); }
+
+/* ── 관리자: 게시판 줄을 꾹 눌러 끌어서 옮기기 (js/board-drag.js) ── */
+.admin-scroll { position: relative; }
+.admin-table .drag-col { width: 34px; padding-left: 2px; padding-right: 0; }
+.drag-handle { width: 30px; height: 30px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text-sub); font-size: 16px; line-height: 1; cursor: grab; touch-action: none; }
+.drag-handle:hover, .drag-handle:focus-visible { border-color: var(--line-strong); background: var(--bg); color: var(--text); }
+.admin-table tr[data-board] td { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.admin-table tr[data-board] td .input { -webkit-user-select: text; user-select: text; }
+/* 좁은 화면에서 이름 칸이 글자 하나 너비로 찌그러지지 않게 (모자라는 만큼은 표를 옆으로 민다) */
+.admin-table [name=name] { min-width: 120px; }
+.admin-table tr.depth-2 .tree-indent { padding-left: 18px; }
+.admin-table tr.depth-3 .tree-indent { padding-left: 36px; }
+.tree-mark { color: var(--text-sub); margin-right: 4px; }
+.admin-table tr.drag-armed td { background: #f3f8f5; transition: background .3s; }
+.admin-table tr.dragging td { background: var(--brand-soft); opacity: .65; }
+.admin-table.drag-on { cursor: grabbing; }
+.admin-table.drag-on .drag-handle { cursor: grabbing; }
+.board-drop-line { position: absolute; right: 8px; height: 3px; border-radius: 2px; background: var(--brand); pointer-events: none; z-index: 5; }
+.board-drop-line.same { background: var(--line-strong); }
+.board-drop-line::before { content: ''; position: absolute; left: -5px; top: -4px; width: 11px; height: 11px; border-radius: 50%; background: inherit; }
+.board-drop-label { position: absolute; left: 12px; top: 5px; padding: 2px 8px; border-radius: 10px; background: var(--brand); color: #fff; font-size: 12px; white-space: nowrap; }
+.board-drop-line.same .board-drop-label { background: #888; }
+.admin-table tr.drop-into td { background: var(--brand-soft); box-shadow: inset 0 2px 0 var(--brand), inset 0 -2px 0 var(--brand); } /* 줄 가운데에 놓으면 그 게시판 안으로 (작업 로그 26장) */
+.board-move-help { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--notice-bg); }
+@media (max-width: 760px) {
+  /* 휴대폰: 메뉴는 옆으로 미는 한 줄. 하위 게시판은 상위 바로 뒤에 "›"를 붙여 이어 놓고, 접기·펴기 단추는 상위 이름 옆에 둔다 */
+  /* 메뉴 상자를 화면 너비에 맞춘다 (게시판이 많으면 내용 너비만큼 늘어나 쪽 전체가 옆으로 밀리던 것을 막는다. 넘치는 만큼은 메뉴 줄 안에서 민다) */
+  .menu { align-self: stretch; min-width: 0; }
+  .menu li.has-sub { display: flex; align-items: center; gap: 4px; }
+  .menu li.has-sub > a { padding-right: 12px; }
+  .menu ul.sub { display: flex; overflow: visible; margin: 0; padding: 0; border: 0; gap: 4px; }
+  .menu ul.sub a { padding-left: 12px; }
+  .menu ul.sub > li > a::before { content: '›'; color: var(--text-sub); margin-right: 2px; }
+  .menu-toggle { position: static; flex: none; width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 50%; }
+}
+
+/* 게시판 관리: 목록(종류 아이콘·이름·글 수·잠김·수정/삭제)과 수정 화면 (2026-12-04 사용자 지시, 작업 로그 33장) */
+.board-table .board-name-cell .tree-indent { display: inline-flex; align-items: center; gap: 6px; }
+.board-table .board-kind { display: inline-flex; align-items: center; }
+.board-table .board-name-text { font-weight: 700; overflow-wrap: anywhere; }
+.board-table .board-lock { text-align: center; width: 1%; }
+.board-edit { margin-top: 10px; padding: 16px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); }
+.board-edit .board-create-title { margin: 0; }
+.board-edit-fixed { margin: 0; color: var(--text-sub); font-size: 13px; }
+.board-edit .check-line { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 14px; }
+.board-edit .check-line .hint { margin-left: 2px; }
+.board-members { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin: 0; min-width: 0; }
+.board-members[hidden] { display: none; }
+.board-members legend { font-size: 13px; font-weight: 700; padding: 0 4px; }
+.board-members .admin-help { margin: 0 0 8px; }
+.board-members-filter { margin-bottom: 8px; }
+.board-members-list { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; }
+.board-members-list li { border-bottom: 1px solid var(--line); }
+.board-members-list li:last-child { border-bottom: 0; }
+.board-members-list li[hidden] { display: none; }
+.board-members-list label { display: flex; align-items: center; gap: 6px; padding: 8px 2px; cursor: pointer; flex-wrap: wrap; font-weight: 400; margin: 0; }
+.board-members-list small { color: var(--text-sub); overflow-wrap: anywhere; }
+.board-edit .post-actions { margin-top: 4px; }
+.comment-login.member-only { font-size: 14px; }
+
+/* ── 게시판 종류: 폴더·종합·문서 (R0012, 작업 로그 36장) ── */
+.folder-help, .aggregate-help, .docs-source { margin: 0 0 10px; color: var(--text-sub); font-size: 13px; }
+.docs-source code, .docs-base { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.docs-note { margin: 0 0 10px; padding: 8px 10px; border-radius: var(--radius); background: #fff7e6; border: 1px solid #f3d9a4; font-size: 13px; }
+.docs-dirs { color: var(--text-sub); font-size: 12px; margin: 10px 0 0; }
+.docs-error { padding: 24px 12px; }
+.docs-error p { margin: 0 0 10px; }
+.doc-kind { margin-right: 4px; }
+.doc-ext { margin-left: 6px; padding: 0 5px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); color: var(--text-sub); font-size: 11px; text-transform: uppercase; }
+.meta-size, .meta-name { color: var(--text-sub); }
+/* 문서 목록 수정일 (작업 로그 44장, 정렬 단추는 작업 로그 49장에서 없앰). 수정일 확인 중 글자 자리 */
+.docs-sort { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
+.docs-sort:has(.docs-sort-status:empty) { display: none; }
+.docs-sort-status { color: var(--text-sub); font-size: 12px; }
+.docs-dates-note .btn-small { vertical-align: middle; }
+.meta-date { color: var(--text-sub); }
+.doc-card .post-card-title, .folder-card .post-card-title { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+/* 문서 삭제 예정 표시·↩ 취소 (관리자에게만, R0013, 작업 로그 45장). 카드 전체를 덮는 제목 링크(z-index 1)보다 위, 단추는 휴대폰에서 누르기 편하게 44px */
+.doc-actions { position: relative; z-index: 2; display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.doc-del-btn { min-height: 44px; min-width: 44px; padding: 0 12px; font-size: 13px; white-space: nowrap; }
+.doc-del-mark { display: inline-flex; align-items: center; min-height: 28px; padding: 0 8px; border-radius: 999px; background: #fdecea; border: 1px solid #f5c2bd; color: #b42318; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.doc-pending-delete .post-title-link { color: var(--text-sub); text-decoration: line-through; }
+@media (max-width: 480px) {
+  .doc-card.has-actions { flex-wrap: wrap; row-gap: 6px; }
+  .doc-card.has-actions .doc-actions { width: 100%; justify-content: flex-end; }
+}
+.doc-view .post-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--text-sub); font-size: 12px; }
+.doc-body { padding: 16px 0; min-height: 120px; }
+.doc-pdf { display: block; width: 100%; height: 80vh; min-height: 360px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
+.doc-image { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.doc-text { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; font-size: 13px; overflow: auto; }
+.doc-markdown .table-wrap { overflow-x: auto; }
+.doc-markdown table { border-collapse: collapse; }
+.doc-markdown th, .doc-markdown td { border: 1px solid var(--line-strong); padding: 4px 8px; }
+.doc-markdown .md-depth-1 { margin-left: 1.2em; }
+.doc-markdown .md-depth-2 { margin-left: 2.4em; }
+.doc-markdown .md-depth-3 { margin-left: 3.6em; }
+.board-slug-field input[readonly] { background: var(--bg); color: var(--text-sub); cursor: default; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 260px; }
+.board-type-choice { display: flex; flex-wrap: wrap; gap: 8px; border: 0; padding: 0; margin: 0 0 10px; }
+.board-type-choice legend { font-weight: 600; margin-bottom: 6px; }
+.board-type-choice .kind-option { flex: 1 1 160px; }
+.docs-path-field .admin-add { align-items: center; }
+.docs-picker { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.docs-picker-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.docs-picker-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ── 문서 보기 단추 줄·전체 화면 (2026-12-04 사용자 지시, 작업 로그 40장) ──
+   목록으로 돌아가기는 링크 글자 대신 단추. 전체 화면 = 문서 상자를 화면 전체에 덮어 앱 틀(위 메뉴·사이드 메뉴·하단·제목줄)을 가린다.
+   HTML 문서의 sandbox iframe은 그 자리에서 크기만 바뀐다 (js/docs-view.js openDocFullscreen) */
+.doc-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.doc-toolbar .btn { min-height: 44px; height: auto; padding: 0 14px; font-size: 13px; }
+.doc-back { color: var(--brand-dark); font-weight: 700; }
+.doc-fs-open { margin-left: auto; }
+.doc-open-new { display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; }
+.doc-fs-close[hidden] { display: none; }
+html.doc-fs-on, html.doc-fs-on body { overflow: hidden; }
+.doc-view.doc-fs { position: fixed; inset: 0; z-index: 2000; margin: 0; padding: 0; width: auto; max-width: none; height: auto; border: 0; border-radius: 0; background: var(--surface, #fff); display: flex; flex-direction: column; overflow: hidden; }
+.doc-view.doc-fs .post-header { display: none; }
+.doc-view.doc-fs .doc-body { flex: 1 1 auto; min-height: 0; padding: 0; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.doc-view.doc-fs:not([data-kind="pdf"]) .doc-body { padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(24px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
+.doc-view.doc-fs .doc-markdown { max-width: 900px; margin: 0 auto; }
+.doc-view.doc-fs .doc-pdf { width: 100%; height: 100%; min-height: 0; border: 0; border-radius: 0; }
+.doc-view.doc-fs .doc-text { min-height: 100%; margin: 0; border: 0; border-radius: 0; }
+.doc-view.doc-fs[data-kind="image"] .doc-body { display: flex; align-items: center; justify-content: center; background: #111; }
+.doc-view.doc-fs .doc-image { max-width: 100%; max-height: 100%; object-fit: contain; }
+.doc-fs-close { position: fixed; top: max(8px, env(safe-area-inset-top, 0px)); right: max(8px, env(safe-area-inset-right, 0px)); z-index: 2001; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 1px solid rgba(255, 255, 255, .7); border-radius: 50%; background: rgba(0, 0, 0, .45); color: #fff; font-size: 20px; line-height: 1; cursor: pointer; opacity: .7; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+.doc-fs-close:hover, .doc-fs-close:focus-visible { opacity: 1; }
+.doc-fs-close:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
