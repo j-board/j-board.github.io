@@ -3,24 +3,29 @@
 //   '#이름'   방: # 뒤 글자가 방 이름. 같은 이름으로 들어온 사람끼리 모이고, 아무도 없으면 그 이름으로 방이 새로 생김
 //            입장 → 대기실(게임·난이도 고르기, 초대 링크) → 게임
 // 방 상태는 채널 tgame-room:<코드>, 게임은 판마다 채널 tgame-<게임>:<코드>:<판 번호> (room.js의 gameChannel)
-import { RoomMeta, GAMES, COUNTS, gameChannel } from './room.js?v=a90224b';
-import { LEVELS } from '../../sudoku/js/sudoku.js?v=a90224b';
-import { makeRoomCode, cleanRoomName, esc, MAX_PLAYERS, ROOM_NAME_MAX } from '../../common/util.js?v=a90224b';
-import { createSession } from '../../common/session.js?v=a90224b';
-import { resolveIdentity, identityBar, memberMark } from '../../common/identity.js?v=a90224b';
-import { getClient } from '../../common/supabase.js?v=a90224b';
-import { markNamed, takeNamed, createRoomPost, postHref } from './arcade.js?v=a90224b';
-import { mountRoomChat, roomChatEnabled } from './room-chat.js?v=a90224b';
-import { reportResult } from './results.js?v=a90224b';
-import { mountSudoku } from '../../sudoku/js/coop-view.js?v=a90224b';
-import { mountLadder } from '../../ladder/js/room-view.js?v=a90224b';
-import { mountQueens } from '../../queens/js/coop-view.js?v=a90224b';
-import { LEVELS as QUEENS_LEVELS } from '../../queens/js/queens.js?v=a90224b';
-import { mountZip } from '../../zip/js/race-view.js?v=a90224b';
-import { LEVELS as ZIP_LEVELS } from '../../zip/js/zip.js?v=a90224b';
+import { RoomMeta, GAMES, COUNTS, gameChannel, VOTE_MS } from './room.js?v=1b15db8';
+import { LEVELS } from '../../sudoku/js/sudoku.js?v=1b15db8';
+import { makeRoomCode, cleanRoomName, esc, MAX_PLAYERS, ROOM_NAME_MAX } from '../../common/util.js?v=1b15db8';
+import { createSession } from '../../common/session.js?v=1b15db8';
+import { resolveIdentity, identityBar, memberMark, hostMark } from '../../common/identity.js?v=1b15db8';
+import { isAdmin } from '../../common/auth.js?v=1b15db8';
+import { getClient } from '../../common/supabase.js?v=1b15db8';
+import { markNamed, takeNamed, createRoomPost, postHref } from './arcade.js?v=1b15db8';
+import { mountRoomChat, roomChatEnabled } from './room-chat.js?v=1b15db8';
+import { reportResult } from './results.js?v=1b15db8';
+import { mountSudoku } from '../../sudoku/js/coop-view.js?v=1b15db8';
+import { mountLadder } from '../../ladder/js/room-view.js?v=1b15db8';
+import { mountQueens } from '../../queens/js/coop-view.js?v=1b15db8';
+import { LEVELS as QUEENS_LEVELS } from '../../queens/js/queens.js?v=1b15db8';
+import { mountZip } from '../../zip/js/race-view.js?v=1b15db8';
+import { LEVELS as ZIP_LEVELS } from '../../zip/js/zip.js?v=1b15db8';
 
 const app = document.getElementById('app');
 const CHOICE_KEY = 'tgame-room-choice';   // 마지막으로 고른 게임·난이도 (localStorage)
+// 스도쿠 아이템전 고르기(일반 / 아이템전)를 대기실에 보일지. 아직 메뉴에 넣지 않음 (사용자 요청 2026-12-08 "메뉴에는 아직 넣지마")
+//   → 관리자 계정(서버 is_admin())에게만 보인다 (사용자 요청 2026-12-08 "관리자에게만 보이게 올려줘").
+//   주소에 ?item 을 붙여도 관리자가 아니면 안 보인다. 모두에게 보이게 할 때(메뉴에 넣을 때)는 ITEM_MENU를 true로
+const ITEM_MENU = false;
 let active = null;
 
 const rerender = () => dispatchEvent(new HashChangeEvent('hashchange'));
@@ -95,7 +100,8 @@ function showLobby() {
 
 // ── 방 ──
 function showRoom(code) {
-  app.innerHTML = `${header('<button class="share" id="share">🔗 링크 복사</button>')}<main class="lobby" id="entry"></main>`;
+  // 머리글 오른쪽: 🔄 동기화(방에 들어간 뒤 보임) + 🔗 링크 복사 (사용자 요청 2026-12-07)
+  app.innerHTML = `${header('<span class="room-tools"><button class="share" id="sync" hidden>🔄 동기화</button><button class="share" id="share">🔗 링크</button></span>')}<main class="lobby" id="entry"></main>`;
   onBack = () => { location.hash = ''; }; // 입장 화면·대기실에서 뒤로 → 방 만들기 화면
   app.querySelector('#share').addEventListener('click', (e) => copyLink(code, e.currentTarget));
   const named = takeNamed(sessionStorage, code); // 방 만들기 화면에서 이 이름을 직접 적고 들어왔는지 (한 번만)
@@ -106,6 +112,26 @@ function showRoom(code) {
     onReady: (me) => { room = openRoom(code, me, named); },
   });
   return { stop() { stop(); room?.stop(); } };
+}
+
+// 방 화면 위쪽 알림 (2.5초 뒤 사라짐). kind 'bad'면 빨간 테두리, color면 그 색 테두리
+function roomToast(parent) {
+  const el = document.createElement('div');
+  el.className = 'room-toast';
+  el.setAttribute('role', 'status');
+  el.hidden = true;
+  parent.append(el);
+  let timer = null;
+  const show = (text, kind = null, color = null) => {
+    el.textContent = text;
+    el.className = `room-toast${kind ? ` ${kind}` : ''}`;
+    el.style.setProperty('--c', color || '');
+    el.hidden = false;
+    clearTimeout(timer);
+    timer = setTimeout(() => { el.hidden = true; }, 2500);
+  };
+  show.stop = () => clearTimeout(timer);
+  return show;
 }
 
 async function copyLink(code, btn) {
@@ -147,12 +173,14 @@ function openRoom(code, me, named = false) {
   main.innerHTML = `
     <section class="wait-room room-wait" id="wait"></section>
     <div id="game"></div>
-    <section class="room-chat" id="room-chat" aria-label="방 채팅" hidden></section>`;
+    <section class="room-chat" id="room-chat" aria-label="방 채팅" hidden></section>
+    <div class="vote-layer" id="vote" hidden></div>`;
   const waitEl = main.querySelector('#wait');
-  // 뒤로 가기(‹): 게임 중이면 모두 대기실로 (참가자 누구나, 확인 후), 대기실이면 방 만들기 화면으로
+  const voteEl = main.querySelector('#vote');
+  // 뒤로 가기(‹): 게임 중이면 대기실 이동 확인을 모두에게 (참가자 누구나, 혼자면 바로 대기실), 대기실이면 방 만들기 화면으로
   onBack = () => {
     if (meta.game?.phase === 'play' && isPlayer()) {
-      if (confirm('게임을 끝내고 모두 대기실로 돌아갈까요?')) meta.request({ type: 'back' });
+      if (!meta.game.vote) meta.request({ type: 'back', present: present() });
     } else {
       location.hash = '';
     }
@@ -163,6 +191,14 @@ function openRoom(code, me, named = false) {
   let startedByMe = 0;    // 내가 시작 버튼을 눌러 시작한 판 번호 (그 판의 상태를 내가 만든다)
   let postId = null;      // 내가 만든 오락실 게시판 방 글 번호 (대기실에 링크)
   let closed = false;
+  // 관리자 여부 (아이템전 고르기를 보일지). 확인되면 대기실을 다시 그린다
+  let admin = false;
+  const itemMenuShown = () => ITEM_MENU || admin;
+  isAdmin().then((yes) => {
+    if (!yes || closed || admin) return;
+    admin = true;
+    if (meta.game && meta.game.phase !== 'play') renderWait();
+  });
   // 방 채팅 (글 형식 4단계): 게임이 아니라 방에 붙는다 → 대기실·게임 화면 아래에 계속 있고, 게임을 바꿔도 떼지 않는다
   // J-Board 채팅 모듈에 채팅 키 arcade:<방 이름>으로 붙인다 (찾기만 하고 만들지 않음). 오락실 글이 없으면 상자에 "채팅 준비 중" 안내 (room-chat.js)
   const chat = mountRoomChat(main.querySelector('#room-chat'), code);
@@ -173,6 +209,22 @@ function openRoom(code, me, named = false) {
     return id ? postHref(id) : null;
   };
   let chatPhase = null;
+  const voteSeen = new Map(); // 대기실 이동 확인 → 내 화면에서 처음 본 시각 (남은 시간은 기기 시계 차이 없이 이것으로)
+  const toast = roomToast(main);
+
+  // 🔄 동기화 단추: 방 상태와 게임 상태를 판정 담당에게서 다시 받아 덮어쓴다
+  const syncBtn = app.querySelector('#sync');
+  syncBtn.hidden = false;
+  syncBtn.addEventListener('click', async () => {
+    if (syncBtn.disabled) return;
+    syncBtn.disabled = true;
+    syncBtn.textContent = '🔄 맞추는 중…';
+    const results = await Promise.all([meta.refresh(), game?.sync?.() ?? true]);
+    if (closed) return;
+    syncBtn.disabled = false;
+    syncBtn.textContent = '🔄 동기화';
+    toast(results.every(Boolean) ? '🔄 방과 게임을 최신 상태로 맞췄어요' : '연결이 불안정해요. 잠시 뒤 다시 눌러 주세요', results.every(Boolean) ? null : 'bad');
+  });
 
   const meta = createSession({
     channel: `tgame-room:${code}`,
@@ -200,6 +252,7 @@ function openRoom(code, me, named = false) {
     hooks: {
       onEvent: (ev, mine) => {
         if (ev.type === 'start' && ev.player === me.id) startedByMe = ev.round;
+        voteNotice(ev);
         sync();
       },
       onState: () => sync(),
@@ -209,6 +262,74 @@ function openRoom(code, me, named = false) {
 
   // 이 방의 참가자인지 (참가자면 누구나 모든 버튼을 쓸 수 있다. 정원이 차서 못 들어온 사람은 구경만)
   const isPlayer = () => !!meta.game?.players[me.id];
+  // 지금 방에 있는 참가자 (소식이 끊긴 사람 빼고)
+  const present = () => (meta.game?.order ?? []).filter((id) => meta.alive(id));
+  const nameOf = (id) => esc(meta.game?.players[id]?.name ?? '');
+
+  // ── 대기실 이동 확인 (사용자 요청 2026-12-07: 모두 확인하면 이동, 한 명이라도 취소하면 끝, 30초) ──
+  const voteKey = (v) => `${v.by}:${v.at}`;
+  function voteLeft(v) {
+    const k = voteKey(v);
+    if (!voteSeen.has(k)) voteSeen.set(k, Date.now());
+    return Math.max(0, VOTE_MS - (Date.now() - voteSeen.get(k)));
+  }
+  // 세는 사람: 확인할 사람 중 지금 방에 있거나 이미 확인한 사람
+  const voteCount = (v) => v.need.filter((id) => v.yes.includes(id) || meta.alive(id));
+
+  function renderVote() {
+    const m = meta.game;
+    const v = m?.phase === 'play' ? m.vote : null;
+    voteEl.hidden = !v;
+    if (!v) { voteEl.innerHTML = ''; return; }
+    const who = voteCount(v);
+    const mine = v.by === me.id;
+    const yes = v.yes.includes(me.id);
+    const sec = Math.ceil(voteLeft(v) / 1000);
+    const chips = who.map((id) => {
+      const ok = v.yes.includes(id);
+      return `<li class="${ok ? 'ok' : 'wait'}" style="--c:${m.players[id]?.color ?? 'var(--muted)'}">${ok ? '✔' : '…'} ${nameOf(id)}${id === me.id ? '<span class="sr-only"> (나)</span>' : ''}</li>`;
+    }).join('');
+    let body;
+    if (!isPlayer()) body = '<p>참가자들이 확인하는 중이에요</p>';
+    else if (mine) body = '<div class="vote-btns"><button class="vote-no" data-v="no">요청 취소</button></div>';
+    else if (yes) body = '<p>확인했어요. 남은 사람을 기다리는 중…</p><div class="vote-btns"><button class="vote-no" data-v="no">취소로 바꾸기</button></div>';
+    else body = '<div class="vote-btns"><button class="vote-no" data-v="no">취소</button><button class="vote-ok" data-v="yes">확인</button></div>';
+    voteEl.innerHTML = `
+      <div class="vote-card" role="alertdialog" aria-modal="true" aria-labelledby="vote-title">
+        <h2 id="vote-title">${mine ? '🏠 대기실로 갈까요?' : `<b>${nameOf(v.by)}</b> 님이<br>대기실 이동을 요청했어요`}</h2>
+        ${mine ? '<p>모두 확인하면 다 같이 대기실로 가요</p>' : ''}
+        <div class="vote-count">${v.yes.length} / ${who.length}명 확인</div>
+        <div class="vote-bar"><i style="width:${Math.round((v.yes.length / Math.max(1, who.length)) * 100)}%"></i></div>
+        <ul class="vote-who" aria-label="확인한 사람">${chips}</ul>
+        ${body}
+        <small class="vote-time">${mine ? `${sec}초 안에 모두 확인하지 않으면 요청이 취소돼요` : `남은 시간 ${sec}초`}</small>
+      </div>`;
+  }
+  voteEl.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-v]')?.dataset.v;
+    if (a && meta.game?.vote && isPlayer()) meta.request({ type: a });
+  });
+  // 1초마다: 남은 시간 표시. 판정 담당 화면이면 시간이 다 됐는지, 확인 안 한 사람이 나가서 남은 사람이 모두 확인했는지 확인
+  const voteTick = setInterval(() => {
+    const v = meta.game?.phase === 'play' ? meta.game.vote : null;
+    if (!v) return;
+    const left = voteLeft(v);
+    const t = voteEl.querySelector('.vote-time');
+    if (t) t.textContent = v.by === me.id ? `${Math.ceil(left / 1000)}초 안에 모두 확인하지 않으면 요청이 취소돼요` : `남은 시간 ${Math.ceil(left / 1000)}초`;
+    if (!meta.amHost()) return;
+    if (left <= 0) meta.request({ type: 'expire' });
+    else if (v.need.every((id) => v.yes.includes(id) || !meta.alive(id))) meta.request({ type: 'finish', present: present() });
+  }, 1000);
+
+  // 확인 결과 알림
+  function voteNotice(ev) {
+    if (ev.type === 'unvote') {
+      const text = { no: `✕ ${nameOf(ev.player)} 님이 취소해서 계속 게임해요`, cancel: `${nameOf(ev.player)} 님이 대기실 이동 요청을 취소했어요`, expire: '30초 안에 모두 확인하지 않아 요청이 취소됐어요' }[ev.why];
+      toast(text, null, ev.why === 'no' ? meta.game?.players[ev.player]?.color : null);
+    } else if (ev.type === 'back' && ev.vote) {
+      toast('🏠 모두 확인해서 대기실로 왔어요');
+    }
+  }
 
   // 방 상태에 맞게 대기실 / 게임 화면을 바꾼다
   function sync() {
@@ -226,7 +347,7 @@ function openRoom(code, me, named = false) {
         onFinish: (result) => { if (!closed) postResult(code, result); },
       };
       const mine = startedByMe === m.round; // 내가 시작한 판이면 내가 게임 상태를 처음 만든다
-      if (m.kind === 'sudoku') game = mountSudoku(gameEl, { ...opts, level: mine ? m.level : null });
+      if (m.kind === 'sudoku') game = mountSudoku(gameEl, { ...opts, level: mine ? m.level : null, items: m.mode === 'item' });
       else if (m.kind === 'queens') game = mountQueens(gameEl, { ...opts, level: mine ? m.level : null });
       else if (m.kind === 'zip') game = mountZip(gameEl, { ...opts, level: mine ? m.level : null, count: m.count });
       else game = mountLadder(gameEl, { ...opts, creating: mine });
@@ -238,6 +359,7 @@ function openRoom(code, me, named = false) {
     }
     waitEl.hidden = playing;
     if (!playing) renderWait();
+    renderVote();
     // 아직 채팅이 없으면 대기실 ↔ 게임이 바뀔 때(게임 시작 등) 다시 찾는다 (내가 들어온 뒤에 다른 사람이 오락실 글을 만든 경우)
     // 처음 방 상태를 받을 때는 이미 붙이는 중이라 부르지 않는다
     if (m && chatPhase !== m.phase) { const first = chatPhase === null; chatPhase = m.phase; if (!first) chat?.retry(); }
@@ -259,9 +381,9 @@ function openRoom(code, me, named = false) {
       <p class="room-name">방 이름 <b>${esc(code)}</b></p>
       ${postId ? `<p class="room-post"><a href="${postHref(postId)}" target="_blank" rel="noopener">📝 오락실 게시판에 올린 방 글 보기</a></p>` : ''}
       <ul class="wait-list" aria-label="참가자">
-        ${m.order.map((id) => {
+        ${m.order.filter((id) => meta.shown(id)).map((id) => {
           const p = m.players[id];
-          return `<li class="${meta.online(id) ? '' : 'away'}" style="--c:${p.color}"><span class="dot"></span>${esc(p.name)}${memberMark(p)}${id === me.id ? ' (나)' : ''}</li>`;
+          return `<li class="${meta.online(id) ? '' : 'away'}" style="--c:${p.color}"><span class="dot"></span>${esc(p.name)}${memberMark(p)}${hostMark(id === meta.hostId())}${id === me.id ? ' (나)' : ''}</li>`;
         }).join('')}
       </ul>
       <button class="invite" data-a="invite">🔗 초대 링크 복사</button>
@@ -277,6 +399,13 @@ function openRoom(code, me, named = false) {
         <div class="level-pick" role="group" aria-label="난이도">
           ${({ queens: QUEENS_LEVELS, zip: ZIP_LEVELS }[m.kind] ?? LEVELS).map((l) => `<button data-level="${l.key}" class="level-${l.key}" aria-pressed="${l.key === m.level}" ${can ? '' : 'disabled'}>${l.name}${l.size ? `<small>${l.label}</small>` : ''}</button>`).join('')}
         </div>` : ''}
+      ${m.kind === 'sudoku' && itemMenuShown() ? `
+        <h3>방식</h3>
+        <div class="level-pick mode-pick" role="group" aria-label="방식">
+          <button data-mode="normal" aria-pressed="${m.mode !== 'item'}" ${can ? '' : 'disabled'}>일반</button>
+          <button data-mode="item" aria-pressed="${m.mode === 'item'}" ${can ? '' : 'disabled'}>🎁 아이템전</button>
+        </div>` : ''}
+      ${m.kind === 'sudoku' && m.mode === 'item' ? '<p class="mode-note">🎁 아이템전: 선물 칸을 맞혀 아이템을 모으고 던져요</p>' : ''}
       ${m.kind === 'zip' ? `
         <h3>판수 <small class="wait-note">모두 같은 판을 같은 순서로</small></h3>
         <div class="level-pick count-pick" role="group" aria-label="판수">
@@ -297,10 +426,11 @@ function openRoom(code, me, named = false) {
     const kind = e.target.closest('[data-kind]')?.dataset.kind;
     const level = e.target.closest('[data-level]')?.dataset.level;
     const count = Number(e.target.closest('[data-count]')?.dataset.count) || null;
-    if (kind || level || count) {
+    const mode = e.target.closest('[data-mode]')?.dataset.mode ?? null;
+    if (kind || level || count || mode) {
       const next = { kind: kind ?? m.kind, level: level ?? m.level, count: count ?? m.count };
-      saveChoice(next);
-      meta.request({ type: 'choose', ...next });
+      saveChoice(next); // 방식(아이템전)은 기억하지 않음 (메뉴에 아직 없어서 새 방에 저절로 켜지지 않게)
+      meta.request({ type: 'choose', ...next, mode: mode ?? m.mode });
     } else if (e.target.closest('[data-a="start"]')) {
       meta.request({ type: 'start' });
     }
@@ -310,6 +440,8 @@ function openRoom(code, me, named = false) {
   return {
     stop() {
       closed = true;
+      clearInterval(voteTick);
+      toast.stop();
       game?.stop();
       chat?.destroy();
       meta.close();
