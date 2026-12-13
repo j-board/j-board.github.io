@@ -27,13 +27,15 @@
 //                   // auto 켬/끔도 같은 이름으로 기억한다 → localStorage ttt-chat-auto:<이름> ('1'/'0', 없으면 켬)
 //     headExtra,    // ({ slot, room, user }) => 머리 줄 오른쪽 끝 자리(slot)에 바깥에서 무엇을 붙일 때 (header가 true일 때만. 없으면 아무것도 안 함)
 //                   // 예: Claude Chat 방(DOCS_CHAT_ID)에서 관리자에게 "🤖 Chat Api" 단추 (2026-12-07, 작업 로그 66장)
+//     beforeSend,   // (글) => 보낼 글. 보내기 직전에 입력한 글을 바꿀 때 (TGame 그림 맞히기에서 정답 단어를 "○○○"로, 2026-12-12 TGame 부탁, 작업 로그 74장)
+//                   // 문자열이 아니거나 빈 글이거나 오류면 원래 글 그대로. 글이 바뀌면 서식(html) 없이 바뀐 글자만 보낸다 (정답이 서식 쪽에 남지 않게). 없으면 지금 그대로
 //     autoFit,      // 크기 조절 바 오른쪽 auto 단추 (2026-12-05 채팅오토스크롤, 작업 로그 48장, js/chat-fit.js). 기본 true = 단추를 두고 기억한 값이 없으면 켬
 //                   // 'off' = 단추는 두되 기억한 값이 없으면 끔, false = 단추 없음(높이 한도만). resizable: false면 단추도 없다
 //                   // 켬: 스크롤에 따라 채팅창 전체(입력칸 포함)가 화면에 들어오게 높이를 맞추고, 최소보다 작아지면 화면 아래 속보 띠로 새 글을 흘려 보인다
 //   });
 //   panel.destroy()  // 화면을 떠날 때 (실시간 연결·입력창·떠 있는 창 정리)
 //   들어갈 수 없는 방(없음·마감·종료·볼 수 없는 게시판)이면 mountChatPanel이 오류를 던진다 (아무것도 그리지 않는다)
-import { CHAT_PAGE_SIZE, LIMITS } from './api.js';
+import { CHAT_PAGE_SIZE, LIMITS, isNimRoom, cleanNimModel } from './api.js';
 import { ROOM_STATE_INFO, replySnippet, roomState } from './chat-rich.js';
 import {
   closePopover, createComposer, createPlainEngine, fillImages, messageElement, messageSignature, openFileViewer, openLightbox, openReactionPicker, openStatePicker,
@@ -226,7 +228,7 @@ export function enableChatResize(box, handle, { key = null, onChange = () => {},
 export async function mountChatPanel({
   mount, api, roomId, guest = () => ({ token: '', name: '' }), toast = () => {}, loginHref = '#/login', isCurrent = () => true,
   title = null, headingTag = 'h1', compact = false, onGone = null,
-  header = true, resizable = true, heightKey, autoFit = true, headExtra = null,
+  header = true, resizable = true, heightKey, autoFit = true, headExtra = null, beforeSend = null,
 } = {}) {
   const id = roomId;
   const chatGuest = () => guest() ?? { token: '', name: '' };
@@ -272,10 +274,12 @@ export async function mountChatPanel({
         ${headExtra ? '<span class="chat-room-extra" id="chat-room-extra"></span>' : ''}
       </div>
     </div>` : ''}
+    ${isNimRoom(room) ? `<div class="chat-nim-note"><span>🤖 NVIDIA NIM 모델이 답하는 방이에요. 대화 내용이 NVIDIA로 전송돼요. 관리자만 대화할 수 있어요.</span>${user?.isAdmin ? '<label class="chat-nim-model">모델 <select id="chat-nim-model" aria-label="답할 NIM 모델"><option value="">기본 모델</option></select></label>' : ''}</div>` : ''}
     <div class="chat-box${rich ? ' rich' : ''}" id="chat-box">
       <div class="chat-more"><button class="btn btn-small" type="button" id="chat-more" hidden>이전 대화 더 보기</button></div>
       <ol class="chat-list" id="chat-list" role="log" aria-label="${esc(listLabel)}"></ol>
       <p class="chat-empty" id="chat-empty">아직 메시지가 없어요. 첫 인사를 남겨 보세요!</p>
+      <p class="chat-nim-wait" id="chat-nim-wait" hidden role="status">NIM이 답하는 중…</p>
       <div class="chat-drop" id="chat-drop" hidden>여기에 놓으면 첨부돼요</div>
     </div>
     ${resizable ? `<div class="chat-resize-row"><div class="chat-resize" id="chat-resize" role="separator" aria-orientation="horizontal" aria-label="채팅 높이 조절 (끌거나 위아래 화살표, 두 번 누르면 처음 높이)" title="끌어서 높이 조절 (두 번 누르면 처음 높이)" tabindex="0"><span aria-hidden="true"></span></div>${fitOn ? '<button type="button" class="chat-auto" id="chat-auto" aria-pressed="true" aria-label="채팅창 높이 자동 맞춤 (auto)"><span class="chat-auto-label">auto</span><span class="chat-auto-track" aria-hidden="true"><span class="chat-auto-knob"></span></span></button>' : ''}</div>` : ''}
@@ -292,7 +296,9 @@ export async function mountChatPanel({
   const maxId = () => Math.max(0, ...messages.keys());
   const state = () => roomState(room);
   // 지금 글을 쓸 수 있는지: 참가자이고 종료가 아님 (예전 방식: 열린 방의 참가자)
-  const canWrite = () => canSpeak && entry.joined && state() !== 'ended' && (rich || state() === 'open');
+  // NIM 봇 방(R0022)은 관리자만 쓴다 (봇을 부를 수 있는 사람이 관리자뿐이라서. 2026-12-09 사용자 결정 "나 혼자 쓸 거야")
+  const nimBlocked = () => isNimRoom(room) && !user?.isAdmin;
+  const canWrite = () => canSpeak && entry.joined && state() !== 'ended' && (rich || state() === 'open') && !nimBlocked();
   // 반응을 남길 수 있는지 (서식 채팅만): 입장 방은 말할 수 있는 누구나, 마감 방은 참가자
   const canReact = () => rich && canSpeak && (state() === 'open' || (state() === 'closed' && entry.joined));
   // 답글을 달 수 있는지 (서식 채팅에서 글을 쓸 수 있을 때)
@@ -303,6 +309,7 @@ export async function mountChatPanel({
 
   const closedNote = () => {
     const s = state();
+    if (nimBlocked() && s === 'open') return 'NIM 봇 방은 관리자만 대화할 수 있어요.';
     if (!rich) return `마감된 방이에요. 새로운 사람은 들어올 수 없고, 참가자는 대화를 볼 수만 있어요.${entry.joined ? ' 다시 대화하려면 “방 열기”를 눌러 주세요.' : ''}`;
     if (s === 'ended') return `종료된 방이에요. 참가자는 지난 대화를 볼 수만 있어요.${entry.can_manage ? ' 다시 대화하려면 “방 상태”에서 입장이나 마감으로 바꿔 주세요.' : ''}`;
     return '마감된 방이에요. 참가자만 대화할 수 있어요. 관리자는 대화를 볼 수 있지만, 참가자가 아니라서 쓸 수 없어요.';
@@ -336,9 +343,11 @@ export async function mountChatPanel({
       makeEngine: (opts) => (rich_ ? rich_.createRichEngine(opts) : createPlainEngine(opts)),
       upload: uploadFile,
       send: async ({ text, html, files, replyTo }) => {
-        await api.sendChat(id, { content: text, html, files, replyTo }, chatGuest());
+        const content = await applyBeforeSend(text);
+        await api.sendChat(id, { content, html: content === text ? html : null, files, replyTo }, chatGuest());
         await fetchNew();
         drawMessages({ stick: true });
+        askNim();
       },
       toast,
     });
@@ -368,7 +377,7 @@ export async function mountChatPanel({
     const hadFocus = foot.contains(document.activeElement);
     if (!canWrite()) {
       dropComposer();
-      foot.innerHTML = state() !== 'open'
+      foot.innerHTML = state() !== 'open' || nimBlocked()
         ? `<p class="chat-closed">${esc(closedNote())}</p>`
         : `<a class="comment-login" href="${esc(loginUrl())}">로그인하거나 비회원으로 들어와서 대화에 참여해 보세요 ›</a>`;
     } else if (rich) {
@@ -449,6 +458,49 @@ export async function mountChatPanel({
     if (stick) box.scrollTop = box.scrollHeight;
     // 사진에 서명 주소를 넣는다 (볼 수 없는 사진은 자리 표시만)
     if (rich) fillImages(list, (paths) => api.chatFileUrls(paths), { local: (path) => api.localChatFile(path), fallback: (path) => api.downloadChatFile(path) }).then(() => { if (stick && live()) box.scrollTop = box.scrollHeight; }).catch(() => {});
+  }
+
+  // NIM 봇 방: 관리자가 보낸 뒤 봇의 답을 부른다. 답을 기다리는 동안은 다시 부르지 않는다
+  // (보낸 글은 다음 부름 때 함께 읽히므로, 기다리는 동안 보낸 글도 답에 들어간다)
+  // 모델 고르기 (관리자, 이 기기에 기억 ttt-nim-model). 목록은 함수가 NVIDIA에서 받아 온다
+  const NIM_MODEL_KEY = 'ttt-nim-model';
+  const modelSelect = root.querySelector('#chat-nim-model');
+  const savedModel = () => { try { return cleanNimModel(localStorage.getItem(NIM_MODEL_KEY)); } catch { return ''; } };
+  const pickedModel = () => cleanNimModel(modelSelect?.value ?? '');
+  if (modelSelect) {
+    const keep = savedModel();
+    if (keep) modelSelect.add(new Option(keep.split('/').pop(), keep, true, true));
+    modelSelect.addEventListener('change', () => {
+      try { if (pickedModel()) localStorage.setItem(NIM_MODEL_KEY, pickedModel()); else localStorage.removeItem(NIM_MODEL_KEY); } catch { /* 기억 못 해도 지금 화면에서는 쓴다 */ }
+    });
+    api.nimModels(id).then(({ models, default: def }) => {
+      if (!live() || !models.length) return;
+      const now = pickedModel();
+      modelSelect.replaceChildren(...models.map((m) => new Option(m === def ? `${m} (기본)` : m, m)));
+      modelSelect.value = models.includes(now) ? now : def;
+    }).catch((err) => { if (live()) modelSelect.title = err.message; });
+  }
+
+  let nimBusy = false;
+  let nimAgain = false;
+  async function askNim() {
+    if (!isNimRoom(room) || !user?.isAdmin) return;
+    if (nimBusy) { nimAgain = true; return; }
+    nimBusy = true;
+    const wait = root.querySelector('#chat-nim-wait');
+    if (wait) wait.hidden = false;
+    if (nearBottom()) box.scrollTop = box.scrollHeight;
+    try {
+      await api.askNim(id, pickedModel());
+    } catch (err) {
+      if (live()) toast(err.message);
+    } finally {
+      nimBusy = false;
+      if (wait) wait.hidden = true;
+    }
+    if (gone || !live()) return;
+    try { await fetchNew(); } catch { /* 실시간 알림으로도 온다 */ }
+    if (nimAgain) { nimAgain = false; askNim(); }
   }
 
   // 마지막으로 받은 메시지 다음부터 새 메시지를 가져온다
@@ -714,6 +766,15 @@ export async function mountChatPanel({
     });
   }
 
+  // 보내기 직전에 바깥(게임)이 글을 바꿀 기회 (beforeSend). 게임 쪽 실수로 채팅이 막히지 않게 잘못되면 원래 글
+  async function applyBeforeSend(text) {
+    if (typeof beforeSend !== 'function' || typeof text !== 'string' || !text.trim()) return text;
+    try {
+      const out = await beforeSend(text);
+      return typeof out === 'string' && out.trim() ? out : text;
+    } catch { return text; }
+  }
+
   // 보내기 — 예전 방식의 한 줄 입력창 (Enter 키로도 보내진다)
   async function onSend(e) {
     e.preventDefault();
@@ -722,9 +783,10 @@ export async function mountChatPanel({
     const errorEl = root.querySelector('#chat-error');
     try {
       await withBusy(form.querySelector('button[type=submit]'), async () => {
-        await api.sendChat(id, { content: input.value }, chatGuest());
+        await api.sendChat(id, { content: await applyBeforeSend(input.value) }, chatGuest());
         await fetchNew();
       });
+      askNim();
       input.value = '';
       errorEl.textContent = '';
       drawMessages({ stick: true });

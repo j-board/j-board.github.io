@@ -98,8 +98,14 @@
 .vote-who { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
 .vote-who li { padding: 5px 10px; border-radius: 10px; font-weight: 700; font-size: .85rem; color: #fff; background: var(--c); }
 .vote-who li.wait { background: none; color: var(--muted); box-shadow: inset 0 0 0 2px var(--c); }
+.vote-who li.nay { background: none; color: var(--muted); box-shadow: inset 0 0 0 2px var(--c); text-decoration: line-through; opacity: .7; }
 .vote-btns { display: flex; gap: 8px; }
 .vote-btns button { flex: 1; padding: 13px 0; border: 0; border-radius: 12px; font: inherit; font-weight: 700; cursor: pointer; }
 .vote-ok { background: var(--accent); color: #fff; }
 .vote-no { background: color-mix(in srgb, var(--ink) 10%, var(--panel)); color: var(--ink); }
 .vote-time { color: var(--muted); font-size: .75rem; }
+
+/* 그림 맞히기: 우리끼리 단어 */
+.my-words { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+.my-words input { font: inherit; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); min-width: 0; }
+.my-words button { font: inherit; font-weight: 700; padding: 0 14px; border-radius: 12px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--ink); cursor: pointer; }

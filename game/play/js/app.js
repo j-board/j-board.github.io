@@ -3,22 +3,27 @@
 //   '#이름'   방: # 뒤 글자가 방 이름. 같은 이름으로 들어온 사람끼리 모이고, 아무도 없으면 그 이름으로 방이 새로 생김
 //            입장 → 대기실(게임·난이도 고르기, 초대 링크) → 게임
 // 방 상태는 채널 tgame-room:<코드>, 게임은 판마다 채널 tgame-<게임>:<코드>:<판 번호> (room.js의 gameChannel)
-import { RoomMeta, GAMES, COUNTS, gameChannel, VOTE_MS } from './room.js?v=1b15db8';
-import { LEVELS } from '../../sudoku/js/sudoku.js?v=1b15db8';
-import { makeRoomCode, cleanRoomName, esc, MAX_PLAYERS, ROOM_NAME_MAX } from '../../common/util.js?v=1b15db8';
-import { createSession } from '../../common/session.js?v=1b15db8';
-import { resolveIdentity, identityBar, memberMark, hostMark } from '../../common/identity.js?v=1b15db8';
-import { isAdmin } from '../../common/auth.js?v=1b15db8';
-import { getClient } from '../../common/supabase.js?v=1b15db8';
-import { markNamed, takeNamed, createRoomPost, postHref } from './arcade.js?v=1b15db8';
-import { mountRoomChat, roomChatEnabled } from './room-chat.js?v=1b15db8';
-import { reportResult } from './results.js?v=1b15db8';
-import { mountSudoku } from '../../sudoku/js/coop-view.js?v=1b15db8';
-import { mountLadder } from '../../ladder/js/room-view.js?v=1b15db8';
-import { mountQueens } from '../../queens/js/coop-view.js?v=1b15db8';
-import { LEVELS as QUEENS_LEVELS } from '../../queens/js/queens.js?v=1b15db8';
-import { mountZip } from '../../zip/js/race-view.js?v=1b15db8';
-import { LEVELS as ZIP_LEVELS } from '../../zip/js/zip.js?v=1b15db8';
+import { RoomMeta, GAMES, COUNTS, gameChannel, VOTE_MS, majority } from './room.js?v=ef2ed8f';
+import { mountPickle } from '../../pickle/js/room-view.js?v=ef2ed8f';
+import { openPickleGuide } from '../../pickle/js/guide.js?v=ef2ed8f';
+import { BOT_LEVELS, ENDS, MAX_SEATS as PICKLE_SEATS } from '../../pickle/js/pickle.js?v=ef2ed8f';
+import { mountDraw, MAX_DRAWERS } from '../../draw/js/room-view.js?v=ef2ed8f';
+import { CATS, TURNS, SECS, cleanWords, MY_WORDS_MAX } from '../../draw/js/words.js?v=ef2ed8f';
+import { LEVELS } from '../../sudoku/js/sudoku.js?v=ef2ed8f';
+import { makeRoomCode, cleanRoomName, esc, MAX_PLAYERS, ROOM_NAME_MAX } from '../../common/util.js?v=ef2ed8f';
+import { createSession } from '../../common/session.js?v=ef2ed8f';
+import { resolveIdentity, identityBar, memberMark, hostMark } from '../../common/identity.js?v=ef2ed8f';
+import { isAdmin } from '../../common/auth.js?v=ef2ed8f';
+import { getClient } from '../../common/supabase.js?v=ef2ed8f';
+import { markNamed, takeNamed, createRoomPost, postHref } from './arcade.js?v=ef2ed8f';
+import { mountRoomChat, roomChatEnabled } from './room-chat.js?v=ef2ed8f';
+import { reportResult } from './results.js?v=ef2ed8f';
+import { mountSudoku } from '../../sudoku/js/coop-view.js?v=ef2ed8f';
+import { mountLadder } from '../../ladder/js/room-view.js?v=ef2ed8f';
+import { mountQueens } from '../../queens/js/coop-view.js?v=ef2ed8f';
+import { LEVELS as QUEENS_LEVELS } from '../../queens/js/queens.js?v=ef2ed8f';
+import { mountZip } from '../../zip/js/race-view.js?v=ef2ed8f';
+import { LEVELS as ZIP_LEVELS } from '../../zip/js/zip.js?v=ef2ed8f';
 
 const app = document.getElementById('app');
 const CHOICE_KEY = 'tgame-room-choice';   // 마지막으로 고른 게임·난이도 (localStorage)
@@ -26,6 +31,9 @@ const CHOICE_KEY = 'tgame-room-choice';   // 마지막으로 고른 게임·난�
 //   → 관리자 계정(서버 is_admin())에게만 보인다 (사용자 요청 2026-12-08 "관리자에게만 보이게 올려줘").
 //   주소에 ?item 을 붙여도 관리자가 아니면 안 보인다. 모두에게 보이게 할 때(메뉴에 넣을 때)는 ITEM_MENU를 true로
 const ITEM_MENU = false;
+// 새 게임(🥒 피클 · ✏️ 그림 맞히기)도 처음엔 관리자에게만 보인다 (사용자 결정 2026-12-12 공2 "관리자에게만 먼저, 해 보고 모두에게")
+//   모두에게 보이게 할 때는 NEW_MENU를 true로 (room.js GAMES의 hidden 게임)
+const NEW_MENU = false;
 let active = null;
 
 const rerender = () => dispatchEvent(new HashChangeEvent('hashchange'));
@@ -167,7 +175,7 @@ function postResult(code, result) {
     .catch(() => {});
 }
 
-// named: 방 만들기 화면에서 이 이름을 직접 적고 들어왔는지 → 그래서 내가 새 방을 만들게 되면 오락실 게시판에 글
+// named: 방 만들기 화면에서 이 이름을 직접 적고 들어왔는지 → 그러면 오락실 게시판에 방 글 (새 방이든 사람이 있는 방이든)
 function openRoom(code, me, named = false) {
   const main = app.querySelector('#entry');
   main.innerHTML = `
@@ -194,6 +202,7 @@ function openRoom(code, me, named = false) {
   // 관리자 여부 (아이템전 고르기를 보일지). 확인되면 대기실을 다시 그린다
   let admin = false;
   const itemMenuShown = () => ITEM_MENU || admin;
+  const newMenuShown = () => NEW_MENU || admin;
   isAdmin().then((yes) => {
     if (!yes || closed || admin) return;
     admin = true;
@@ -202,6 +211,19 @@ function openRoom(code, me, named = false) {
   // 방 채팅 (글 형식 4단계): 게임이 아니라 방에 붙는다 → 대기실·게임 화면 아래에 계속 있고, 게임을 바꿔도 떼지 않는다
   // J-Board 채팅 모듈에 채팅 키 arcade:<방 이름>으로 붙인다 (찾기만 하고 만들지 않음). 오락실 글이 없으면 상자에 "채팅 준비 중" 안내 (room-chat.js)
   const chat = mountRoomChat(main.querySelector('#room-chat'), code);
+  // 이름을 직접 적고 들어왔으면 방에 사람이 있어도 오락실 글을 올린다 (사용자 결정 2026-12-12 "그렇게 고쳐줘":
+  //   예전엔 아무도 없는 새 방일 때만 → 글이 지워졌거나 옮겨진 방에 다른 사람이 먼저 있으면 글·채팅이 다시 안 생겼다).
+  //   하루 안에 같은 이름의 글이 있으면 서버가 그 글 번호를 돌려주므로 글이 겹쳐 생기지 않는다
+  if (named) {
+    chat?.setContext('posting');
+    postToArcade(code, me, (id) => {
+      if (closed) return;
+      postId = id;
+      chat?.setContext(null);
+      chat?.retry(); // 하루 넘은 같은 이름 글의 채팅에 붙어 있었어도 새 글로 옮긴다 (모듈이 판단)
+      if (meta.game && meta.game.phase !== 'play') renderWait();
+    }, () => { if (!closed) chat?.setContext('failed'); });
+  }
   // 대기실에서 뒤로 가기 → 이 방의 오락실 게시판 글 (채팅이 붙은 글 번호, 없으면 내가 만든 글 번호). 글 번호를 모르면 예전처럼 방 만들기 화면
   leaveToPost = () => {
     if (meta.game?.phase === 'play') return null;
@@ -231,22 +253,9 @@ function openRoom(code, me, named = false) {
     me,
     Game: RoomMeta,
     // 방은 항상 이름으로만 정해진다: 같은 이름에 사람이 있으면 그 방으로, 아무도 없으면 이 이름으로 새 방
-    // 이름을 직접 적고 들어와 새 방을 만든 경우에만 오락실 게시판에 방 글 (자동 이름·링크 입장·이미 있는 방은 여기로 안 옴)
-    // 방 채팅 안내도 이 사정에 맞춘다: 이름을 적어 만든 방이면 "채팅을 여는 중", 아니면 "이름을 적어 만든 방에만 채팅이 있어요"
-    //   (자동 이름 방에 오락실 글을 만들지 않는 것은 사용자 결정 그대로. 글이 있는 방이면 안내 없이 채팅이 붙는다)
+    // 오락실 글은 위에서(이름을 직접 적고 들어왔으면) 이미 올렸다. 이름을 적지 않고 새 방을 만들면 글·채팅 없음 (자동 이름 방, 사용자 결정 그대로)
     autoCreate: () => {
-      if (named) {
-        chat?.setContext('posting');
-        postToArcade(code, me, (id) => {
-          if (closed) return;
-          postId = id;
-          chat?.setContext(null);
-          chat?.retry(); // 하루 넘은 같은 이름 글의 채팅에 붙어 있었어도 새 글로 옮긴다 (모듈이 판단)
-          if (meta.game?.phase !== 'play') renderWait();
-        }, () => { if (!closed) chat?.setContext('failed'); });
-      } else {
-        chat?.setContext('unnamed');
-      }
+      if (!named) chat?.setContext('unnamed');
       return RoomMeta.create(lastChoice().kind, lastChoice().level, lastChoice().count);
     },
     hooks: {
@@ -282,52 +291,57 @@ function openRoom(code, me, named = false) {
     voteEl.hidden = !v;
     if (!v) { voteEl.innerHTML = ''; return; }
     const who = voteCount(v);
+    const goal = majority(who.length); // 과반수가 확인하면 바로 대기실
     const mine = v.by === me.id;
     const yes = v.yes.includes(me.id);
+    const no = v.no?.includes(me.id);
     const sec = Math.ceil(voteLeft(v) / 1000);
     const chips = who.map((id) => {
       const ok = v.yes.includes(id);
-      return `<li class="${ok ? 'ok' : 'wait'}" style="--c:${m.players[id]?.color ?? 'var(--muted)'}">${ok ? '✔' : '…'} ${nameOf(id)}${id === me.id ? '<span class="sr-only"> (나)</span>' : ''}</li>`;
+      const nay = v.no?.includes(id);
+      return `<li class="${ok ? 'ok' : nay ? 'nay' : 'wait'}" style="--c:${m.players[id]?.color ?? 'var(--muted)'}">${ok ? '✔' : nay ? '✕' : '…'} ${nameOf(id)}${id === me.id ? '<span class="sr-only"> (나)</span>' : ''}</li>`;
     }).join('');
     let body;
     if (!isPlayer()) body = '<p>참가자들이 확인하는 중이에요</p>';
     else if (mine) body = '<div class="vote-btns"><button class="vote-no" data-v="no">요청 취소</button></div>';
     else if (yes) body = '<p>확인했어요. 남은 사람을 기다리는 중…</p><div class="vote-btns"><button class="vote-no" data-v="no">취소로 바꾸기</button></div>';
+    else if (no) body = '<p>취소했어요. 과반수가 확인하면 대기실로 가요</p><div class="vote-btns"><button class="vote-ok" data-v="yes">확인으로 바꾸기</button></div>';
     else body = '<div class="vote-btns"><button class="vote-no" data-v="no">취소</button><button class="vote-ok" data-v="yes">확인</button></div>';
     voteEl.innerHTML = `
       <div class="vote-card" role="alertdialog" aria-modal="true" aria-labelledby="vote-title">
         <h2 id="vote-title">${mine ? '🏠 대기실로 갈까요?' : `<b>${nameOf(v.by)}</b> 님이<br>대기실 이동을 요청했어요`}</h2>
-        ${mine ? '<p>모두 확인하면 다 같이 대기실로 가요</p>' : ''}
-        <div class="vote-count">${v.yes.length} / ${who.length}명 확인</div>
-        <div class="vote-bar"><i style="width:${Math.round((v.yes.length / Math.max(1, who.length)) * 100)}%"></i></div>
+        ${mine ? `<p>과반수(${goal}명)가 확인하면 다 같이 대기실로 가요</p>` : ''}
+        <div class="vote-count">${v.yes.length} / ${goal}명 확인 <small>(${who.length}명 중 과반수)</small></div>
+        <div class="vote-bar"><i style="width:${Math.min(100, Math.round((v.yes.length / goal) * 100))}%"></i></div>
         <ul class="vote-who" aria-label="확인한 사람">${chips}</ul>
         ${body}
-        <small class="vote-time">${mine ? `${sec}초 안에 모두 확인하지 않으면 요청이 취소돼요` : `남은 시간 ${sec}초`}</small>
+        <small class="vote-time">${voteTime(mine, sec)}</small>
       </div>`;
   }
   voteEl.addEventListener('click', (e) => {
     const a = e.target.closest('[data-v]')?.dataset.v;
     if (a && meta.game?.vote && isPlayer()) meta.request({ type: a });
   });
+  const voteTime = (mine, sec) => (mine ? `${sec}초 안에 과반수가 확인하지 않으면 요청이 취소돼요` : `남은 시간 ${sec}초`);
   // 1초마다: 남은 시간 표시. 판정 담당 화면이면 시간이 다 됐는지, 확인 안 한 사람이 나가서 남은 사람이 모두 확인했는지 확인
   const voteTick = setInterval(() => {
     const v = meta.game?.phase === 'play' ? meta.game.vote : null;
     if (!v) return;
     const left = voteLeft(v);
     const t = voteEl.querySelector('.vote-time');
-    if (t) t.textContent = v.by === me.id ? `${Math.ceil(left / 1000)}초 안에 모두 확인하지 않으면 요청이 취소돼요` : `남은 시간 ${Math.ceil(left / 1000)}초`;
+    if (t) t.textContent = voteTime(v.by === me.id, Math.ceil(left / 1000));
     if (!meta.amHost()) return;
     if (left <= 0) meta.request({ type: 'expire' });
-    else if (v.need.every((id) => v.yes.includes(id) || !meta.alive(id))) meta.request({ type: 'finish', present: present() });
+    else if (v.yes.length >= majority(voteCount(v).length)) meta.request({ type: 'finish', present: present() }); // 나간 사람을 빼면 과반수
   }, 1000);
 
   // 확인 결과 알림
   function voteNotice(ev) {
     if (ev.type === 'unvote') {
-      const text = { no: `✕ ${nameOf(ev.player)} 님이 취소해서 계속 게임해요`, cancel: `${nameOf(ev.player)} 님이 대기실 이동 요청을 취소했어요`, expire: '30초 안에 모두 확인하지 않아 요청이 취소됐어요' }[ev.why];
+      const text = { no: `✕ 취소한 사람이 많아 계속 게임해요`, cancel: `${nameOf(ev.player)} 님이 대기실 이동 요청을 취소했어요`, expire: '30초 안에 과반수가 확인하지 않아 요청이 취소됐어요' }[ev.why];
       toast(text, null, ev.why === 'no' ? meta.game?.players[ev.player]?.color : null);
     } else if (ev.type === 'back' && ev.vote) {
-      toast('🏠 모두 확인해서 대기실로 왔어요');
+      toast('🏠 과반수가 확인해서 대기실로 왔어요');
     }
   }
 
@@ -347,7 +361,11 @@ function openRoom(code, me, named = false) {
         onFinish: (result) => { if (!closed) postResult(code, result); },
       };
       const mine = startedByMe === m.round; // 내가 시작한 판이면 내가 게임 상태를 처음 만든다
-      if (m.kind === 'sudoku') game = mountSudoku(gameEl, { ...opts, level: mine ? m.level : null, items: m.mode === 'item' });
+      // 피클·그림 맞히기: 시작할 때 방에 있는 사람이 자리 (그 뒤에 온 사람은 구경하다 다음 게임부터)
+      const seats = present().map((id) => ({ id, ...m.players[id] }));
+      if (m.kind === 'pickle') game = mountPickle(gameEl, { ...opts, creating: mine, seats, opts: m.opts, round: m.round });
+      else if (m.kind === 'draw') game = mountDraw(gameEl, { ...opts, creating: mine, seats, opts: m.opts, round: m.round, chat });
+      else if (m.kind === 'sudoku') game = mountSudoku(gameEl, { ...opts, level: mine ? m.level : null, items: m.mode === 'item' });
       else if (m.kind === 'queens') game = mountQueens(gameEl, { ...opts, level: mine ? m.level : null });
       else if (m.kind === 'zip') game = mountZip(gameEl, { ...opts, level: mine ? m.level : null, count: m.count });
       else game = mountLadder(gameEl, { ...opts, creating: mine });
@@ -389,12 +407,12 @@ function openRoom(code, me, named = false) {
       <button class="invite" data-a="invite">🔗 초대 링크 복사</button>
       <h3>게임</h3>
       <div class="game-pick" role="group" aria-label="게임">
-        ${Object.entries(GAMES).map(([k, g]) => `
+        ${Object.entries(GAMES).filter(([k, g]) => !g.hidden || newMenuShown() || m.kind === k).map(([k, g]) => `
           <button class="game-card" data-kind="${k}" aria-pressed="${m.kind === k}" ${can ? '' : 'disabled'}>
             <span class="emoji" aria-hidden="true">${g.emoji}</span><b>${g.name}</b><small>${g.desc}</small>
           </button>`).join('')}
       </div>
-      ${m.kind !== 'ladder' ? `
+      ${!['ladder', 'pickle', 'draw'].includes(m.kind) ? `
         <h3>난이도</h3>
         <div class="level-pick" role="group" aria-label="난이도">
           ${({ queens: QUEENS_LEVELS, zip: ZIP_LEVELS }[m.kind] ?? LEVELS).map((l) => `<button data-level="${l.key}" class="level-${l.key}" aria-pressed="${l.key === m.level}" ${can ? '' : 'disabled'}>${l.name}${l.size ? `<small>${l.label}</small>` : ''}</button>`).join('')}
@@ -406,6 +424,8 @@ function openRoom(code, me, named = false) {
           <button data-mode="item" aria-pressed="${m.mode === 'item'}" ${can ? '' : 'disabled'}>🎁 아이템전</button>
         </div>` : ''}
       ${m.kind === 'sudoku' && m.mode === 'item' ? '<p class="mode-note">🎁 아이템전: 선물 칸을 맞혀 아이템을 모으고 던져요</p>' : ''}
+      ${m.kind === 'pickle' ? pickleOptions(m, can, online.length) : ''}
+      ${m.kind === 'draw' ? drawOptions(m, can, online.length) : ''}
       ${m.kind === 'zip' ? `
         <h3>판수 <small class="wait-note">모두 같은 판을 같은 순서로</small></h3>
         <div class="level-pick count-pick" role="group" aria-label="판수">
@@ -418,11 +438,78 @@ function openRoom(code, me, named = false) {
       ${!m.players[me.id] && m.full ? `<p class="wait-note">방이 가득 찼어요 (${MAX_PLAYERS}명). 구경만 할 수 있어요.</p>` : ''}`;
   }
 
+  // 🥒 피클 대기실 설정: 컴퓨터 수(사람 + 컴퓨터 8명까지)·실력·끝 방식, 📖 게임 설명
+  function pickleOptions(m, can, people) {
+    const o = m.opts;
+    const dis = can ? '' : 'disabled';
+    const maxBots = Math.max(0, PICKLE_SEATS - Math.min(people, PICKLE_SEATS));
+    const bots = Math.min(o.bots, maxBots);
+    const total = Math.min(people, PICKLE_SEATS) + bots;
+    return `
+      <button class="invite guide-btn" data-a="pickle-guide">📖 게임 설명 · 카드와 피클 수 보기</button>
+      <h3>🤖 컴퓨터 <small class="wait-note">사람 + 컴퓨터 ${PICKLE_SEATS}명까지</small></h3>
+      <div class="level-pick bot-pick" role="group" aria-label="컴퓨터 수">
+        <button data-opt="bots" data-v="${Math.max(0, bots - 1)}" ${dis} aria-label="컴퓨터 빼기">− 빼기</button>
+        <span class="bot-count" aria-live="polite">🤖 ${bots}명</span>
+        <button data-opt="bots" data-v="${Math.min(maxBots, bots + 1)}" ${dis} aria-label="컴퓨터 추가">+ 추가</button>
+      </div>
+      ${bots ? `<div class="level-pick" role="group" aria-label="컴퓨터 실력" style="grid-template-columns: repeat(${BOT_LEVELS.length}, 1fr)">
+        ${BOT_LEVELS.map((l) => `<button data-opt="bot" data-v="${l.key}" aria-pressed="${o.bot === l.key}" ${dis}>${l.name}</button>`).join('')}
+      </div>` : ''}
+      <h3>끝</h3>
+      <div class="level-pick end-pick" role="group" aria-label="끝 방식">
+        ${ENDS.map((l) => `<button data-opt="end" data-v="${l.key}" aria-pressed="${o.end === l.key}" ${dis}>${l.name}</button>`).join('')}
+      </div>
+      <p class="mode-note">${total < 2 ? '혼자면 시작할 때 🤖 컴퓨터 1명이 같이 해요' : `🥒 ${total}명이 같이 해요${people > PICKLE_SEATS ? ` (${PICKLE_SEATS}명을 넘는 사람은 구경)` : ''}`}</p>`;
+  }
+
+  // ✏️ 그림 맞히기 대기실 설정: 한 사람 몇 번·시간·분야·우리끼리 단어 (그 방 그 판에만, 저장 안 함)
+  function drawOptions(m, can, people) {
+    const o = m.opts;
+    const dis = can ? '' : 'disabled';
+    return `
+      <h3>한 사람 그리는 횟수</h3>
+      <div class="level-pick" role="group" aria-label="그리는 횟수" style="grid-template-columns: repeat(${TURNS.length}, 1fr)">
+        ${TURNS.map((t) => `<button data-opt="turns" data-v="${t}" aria-pressed="${o.turns === t}" ${dis}>${t}번</button>`).join('')}
+      </div>
+      <h3>그리는 시간</h3>
+      <div class="level-pick" role="group" aria-label="그리는 시간" style="grid-template-columns: repeat(${SECS.length}, 1fr)">
+        ${SECS.map((t) => `<button data-opt="secs" data-v="${t}" aria-pressed="${o.secs === t}" ${dis}>${t}초</button>`).join('')}
+      </div>
+      <h3>단어 분야</h3>
+      <div class="level-pick cat-pick" role="group" aria-label="단어 분야" style="grid-template-columns: repeat(${CATS.length}, 1fr)">
+        ${CATS.map((c) => `<button data-opt="cat" data-v="${c.key}" aria-pressed="${o.cat === c.key}" ${dis}>${c.name}</button>`).join('')}
+      </div>
+      <h3>우리끼리 단어 <small class="wait-note">이 방 이번 게임에만 · 쉼표로 나눠 ${MY_WORDS_MAX}개까지 · 저장 안 함</small></h3>
+      <form class="my-words" data-a="words">
+        <input name="w" maxlength="400" autocomplete="off" placeholder="예: 우리반, 담임쌤, 급식" value="${esc(o.words.join(', '))}" ${dis} aria-label="우리끼리 단어">
+        <button ${dis}>적용</button>
+      </form>
+      ${o.words.length ? `<p class="mode-note">우리끼리 단어 ${o.words.length}개가 섞여 나와요</p>` : ''}
+      <p class="mode-note">${people > MAX_DRAWERS ? `${MAX_DRAWERS}명까지 같이 해요 (넘는 사람은 구경)` : '정답은 방 채팅에 쳐요. 정답 단어는 ○○○로 가려져요'}</p>`;
+  }
+  waitEl.addEventListener('submit', (e) => {
+    const f = e.target.closest('[data-a="words"]');
+    if (!f) return;
+    e.preventDefault();
+    const m = meta.game;
+    if (!m || !isPlayer() || m.phase !== 'wait') return;
+    meta.request({ type: 'choose', kind: m.kind, level: m.level, count: m.count, mode: m.mode, opts: { ...m.opts, words: cleanWords(f.elements.w.value) } });
+  });
+
   waitEl.addEventListener('click', (e) => {
     const m = meta.game;
     if (!m) return;
     if (e.target.closest('[data-a="invite"]')) { copyLink(code, e.target.closest('button')); return; }
+    if (e.target.closest('[data-a="pickle-guide"]')) { openPickleGuide(); return; }
     if (!isPlayer() || m.phase !== 'wait') return;
+    const opt = e.target.closest('[data-opt]');
+    if (opt) {
+      const k = opt.dataset.opt;
+      const v = ['bots', 'turns', 'secs'].includes(k) ? Number(opt.dataset.v) : opt.dataset.v;
+      meta.request({ type: 'choose', kind: m.kind, level: m.level, count: m.count, mode: m.mode, opts: { ...m.opts, [k]: v } });
+      return;
+    }
     const kind = e.target.closest('[data-kind]')?.dataset.kind;
     const level = e.target.closest('[data-level]')?.dataset.level;
     const count = Number(e.target.closest('[data-count]')?.dataset.count) || null;

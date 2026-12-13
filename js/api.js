@@ -107,6 +107,34 @@ export function aggregateBoards(slug) {
   return out;
 }
 
+// 종합 게시판 아래(3단계까지)의 문서 게시판들 — 종합 목록에 그 파일도 섞어 보인다 (2026-12-12 사용자 요청, 작업 로그 73장)
+export function aggregateDocsBoards(slug) {
+  const out = [];
+  const walk = (parent) => {
+    for (const b of BOARDS.filter((x) => x.parent === parent)) {
+      if (b.type === 'docs') out.push(b);
+      walk(b.slug);
+    }
+  };
+  walk(slug);
+  return out;
+}
+// 종합 목록의 한 쪽: 글(created_at)과 문서(date, 수정일)를 새것부터 섞어 page쪽만 잘라 준다 (DOM 없음, 시험에서 부름)
+// posts: 위에서부터 page*pageSize개 이상 받아 온 글, postTotal: 글 전체 수, docs: 모든 문서 { date }
+// 날짜 없는 문서는 맨 아래. → { items: [{ kind: 'post'|'doc', item }], total, page, totalPages }
+export function mergeAggregatePage({ posts = [], postTotal = 0, docs = [], page = 1, pageSize = 15 }) {
+  const t = (v) => { const n = Date.parse(v ?? ''); return Number.isNaN(n) ? -Infinity : n; };
+  const all = [
+    ...posts.map((item) => ({ kind: 'post', item, at: t(item.created_at) })),
+    ...docs.map((item) => ({ kind: 'doc', item, at: t(item.date) })),
+  ].sort((a, b) => b.at - a.at);
+  const total = postTotal + docs.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const current = Math.min(Math.max(1, Math.floor(Number(page)) || 1), totalPages);
+  const items = all.slice((current - 1) * pageSize, current * pageSize).map(({ kind, item }) => ({ kind, item }));
+  return { items, total, page: current, totalPages };
+}
+
 // 글 형식 (2026-12-03 사용자 지시 "게시판의 형식이 아니라 글의 형식으로", 설계 docs/09.post-type/design.md, DB 변경 R0009 docs/09.post-type/tdba-request.md)
 // 글마다 형식이 하나 있고 만든 뒤에는 바꿀 수 없다. 게시판-댓글이 아닌 글에는 채팅방이 하나 붙는다 (그 방 번호가 그 글의 채팅 고유번호)
 // enabled: 1단계(R0009 뒤)부터 글쓰기 화면에서 고를 수 있는지. stage: 켜지는 단계 — 1(R0009 뒤), 2(R0010 뒤, 모아 보기 방식)
@@ -115,8 +143,10 @@ export function aggregateBoards(slug) {
 //   채팅방은 R0010이 이미 붙여 두므로 R0011 없이도 채팅이 된다. R0011은 서버에서 새 댓글을 막고 방 이름 규칙을 "마지막 활동 뒤 하루"로 바꾼다)
 // mark: 목록에서 제목 옆에 붙이는 표시
 export const POST_TYPES = [
-  { value: 'board_comment', label: '게시판-댓글', hint: '글 아래에 댓글을 달아요 (지금까지의 글)', enabled: true, stage: 1, chat: false, mark: '' },
-  { value: 'board_chat', label: '게시판-채팅', hint: '글 아래 댓글 자리에 채팅이 붙어요', enabled: true, stage: 1, chat: true, mark: '💬' },
+  { value: 'board_comment', label: '게시글-댓글', hint: '글 아래에 댓글을 달아요 (지금까지의 글)', enabled: true, stage: 1, chat: false, mark: '' },
+  { value: 'board_chat', label: '게시글-채팅', hint: '글 아래 댓글 자리에 채팅이 붙어요', enabled: true, stage: 1, chat: true, mark: '💬' },
+  // 게시글-없음 (DB 변경 R0025, 2026-12-12 사용자 지시, 작업 로그 79장): 글만 있고 아래에 댓글도 채팅도 없다
+  { value: 'board_none', label: '게시글-없음', hint: '글만 있고 아래에 댓글도 채팅도 없어요', enabled: false, stage: 3, chat: false, mark: '' },
   { value: 'chat', label: '채팅', hint: '제목(방 이름)만 쓰면 채팅방이 돼요. 채팅 메뉴에도 모여요', enabled: false, stage: 2, chat: true, mark: '💬' },
   { value: 'arcade', label: '오락실', hint: '같이 하기 방 글이에요. 첫 줄(제목)이 방 이름이 되고 오락실 메뉴에도 모여요. 글 아래 채팅은 게임 화면 아래 채팅과 같아요', enabled: false, stage: 2, chat: true, mark: '🕹️' },
 ];
@@ -128,12 +158,15 @@ export function postTypeInfo(value) {
 // 글쓰기 화면에서 고를 수 있는 형식들
 // collections: 모아 보기 방식(R0010 뒤)이면 네 가지 모두. 그때 채팅 게시판에서는 채팅·게시판-채팅(채팅 모음에 나오는 형식),
 // 오락실 게시판에서는 오락실만 (그 게시판은 그 형식의 글을 모아 보는 곳이라 다른 형식의 글은 거기 보이지 않는다)
-export function writablePostTypes({ collections = false, board = null } = {}) {
-  if (!collections) return POST_TYPES.filter((t) => t.enabled);
+// extra: R0025 뒤(게시글-없음을 쓸 수 있음)이면 보통 게시판에 게시글-없음도
+export function writablePostTypes({ collections = false, board = null, extra = false } = {}) {
+  if (!collections) return POST_TYPES.filter((t) => t.enabled || (extra && t.value === 'board_none'));
   if (board === CHAT_BOARD) return POST_TYPES.filter((t) => t.value === 'chat' || t.value === 'board_chat');
   if (board === ARCADE_BOARD) return POST_TYPES.filter((t) => t.value === 'arcade');
-  return POST_TYPES.filter((t) => t.stage <= 2);
+  return POST_TYPES.filter((t) => t.stage <= 2 || (extra && t.value === 'board_none'));
 }
+// 게시글 형식들 (HTML 원문 글을 쓸 수 있는 형식, 글쓰기 화면의 "게시글"·"HTML" 아래 댓글·채팅·없음)
+export const POST_SUB_TYPES = ['board_comment', 'board_chat', 'board_none'];
 // 새 글의 처음 형식: 채팅 게시판은 채팅, 오락실 게시판은 오락실 (모아 보기 방식일 때), 그 밖에는 게시판-댓글
 export function defaultPostType({ collections = false, board = null } = {}) {
   if (collections && board === CHAT_BOARD) return 'chat';
@@ -141,11 +174,11 @@ export function defaultPostType({ collections = false, board = null } = {}) {
   return DEFAULT_POST_TYPE;
 }
 // 글쓰기에서 받은 형식 검사 → 형식 값 (없으면 게시판-댓글)
-export function requirePostType(value, { collections = false } = {}) {
+export function requirePostType(value, { collections = false, extra = false } = {}) {
   const type = value == null || value === '' ? DEFAULT_POST_TYPE : String(value);
   const info = POST_TYPES.find((t) => t.value === type);
   if (!info) throw new Error('글 형식을 골라 주세요.');
-  if (!info.enabled && !(collections && info.stage <= 2)) throw new Error(`‘${info.label}’ 형식은 아직 쓸 수 없어요.`);
+  if (!info.enabled && !(collections && info.stage <= 2) && !(extra && type === 'board_none')) throw new Error(`‘${info.label}’ 형식은 아직 쓸 수 없어요.`);
   return type;
 }
 // 채팅 글의 제목 = 채팅방 이름 (1~30자, 서버 지킴이와 같은 규칙)
@@ -230,7 +263,9 @@ const POST_COLUMNS = 'id, board, title, content, content_format, user_id, author
 const TRASH_COLUMNS = 'trashed_at, trash_from_board, trashed_by, trashed_by_name';
 
 // 본문 형식: 'text' = 일반 텍스트(편집기 전의 글), 'html' = 편집기로 쓴 글(보여 줄 때 정화한다)
-export const CONTENT_FORMATS = ['text', 'html'];
+export const CONTENT_FORMATS = ['text', 'html', 'page'];
+// 'page' = HTML 원문 글 (DB 변경 R0025, 관리자만 쓴다): 정화하지 않고 화면이 격리된 칸(sandbox iframe)에서 그린다
+export const PAGE_MAX = 300000;
 // 본문 사진을 올리는 Storage 버킷 (공개 읽기). js/sanitize.js의 IMAGE_BUCKET과 같은 이름
 export const IMAGE_BUCKET = 'tboard-images';
 
@@ -320,6 +355,12 @@ export function countImages(html) {
 export function validatePost({ board, title, content, contentFormat = 'text' }) {
   if (!CONTENT_FORMATS.includes(contentFormat)) throw new Error('본문 형식이 올바르지 않습니다.');
   const row = { board: requireBoard(board), title: requireText(title, '제목', LIMITS.title) };
+  if (contentFormat === 'page') {
+    const page = String(content ?? '').trim();
+    if (!page) throw new Error('HTML 내용을 넣어 주세요.');
+    if (page.length > PAGE_MAX) throw new Error(`HTML 내용은 ${PAGE_MAX.toLocaleString('ko-KR')}자 이하로 넣어 주세요. 지금 ${page.length.toLocaleString('ko-KR')}자예요.`);
+    return { ...row, content: page, content_format: 'page' };
+  }
   if (contentFormat === 'text') {
     return { ...row, content: requireText(content, '내용', LIMITS.content), content_format: 'text' };
   }
@@ -402,7 +443,7 @@ function unwrapWithCount({ data, error, count }) {
 
 function summarize(row, now) {
   const { comments, ...rest } = row;
-  return { ...rest, post_type: postTypeInfo(row.post_type).value, commentCount: comments?.[0]?.count ?? 0, isNew: isNew(row.created_at, now) };
+  return { ...rest, post_type: postTypeInfo(row.post_type).value, hidden: Boolean(row.hidden_at), commentCount: comments?.[0]?.count ?? 0, isNew: isNew(row.created_at, now) };
 }
 
 // 휴지통 글의 삭제 정보 (화면용). row: 휴지통 칸, post: 그 글(작성자 견줌용)
@@ -426,6 +467,11 @@ export function trashInfo(row, post) {
 export const ROUTINE_MD_FUNCTION = 'ttt001md-api';
 // 함수가 받는 루틴 이름 (그 밖의 값은 함수가 400)
 export const ROUTINES = ['MD', 'CHAT'];
+// NIM 봇 방(채팅방 bot_kind = 'nim')에서 답을 받는 Edge Function (R0022, TDba D0015, 2026-12-09 작업 로그 69장)
+export const NIM_FUNCTION = 'nim-chat';
+export const isNimRoom = (room) => room?.bot_kind === 'nim';
+// 고른 NIM 모델 이름 모양 (함수 nim-chat의 MODEL_RE와 같음. 실제로 쓸 수 있는지는 함수가 NVIDIA 목록으로 확인)
+export const cleanNimModel = (v) => (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{2,127}$/.test(v.trim()) ? v.trim() : '');
 // 루틴 실행 응답의 세션 주소: https://claude.ai/ 아래 주소만 링크로 쓴다 (그 밖은 버림)
 export function claudeSessionUrl(raw) {
   const s = typeof raw === 'string' ? raw.trim() : '';
@@ -462,7 +508,10 @@ export function createApi(client, { now = () => new Date() } = {}) {
   // 문서 삭제 요청 함수(DB 변경 R0013, docs/13.doc-delete/tdba-request.md)가 있는지. undefined = 아직 모름, false면 다시 묻지 않는다
   // 없으면(적용 전) 문서 게시판의 🗑 삭제 요청 단추·삭제 예정 표시를 그리지 않는다 (안내 없이, 기존 화면 그대로)
   let hasDocDelete;
-  const typeColumn = () => (hasPostType === true ? ', post_type' : '');
+  // 게시글-없음·HTML 원문 글·글 숨김(DB 변경 R0025, docs/25.html-post-hide/tdba-request.md)이 적용됐는지 (숨김 칸 hidden_at이 있는지). undefined = 아직 모름
+  // 없으면 글쓰기에 HTML·없음을 보이지 않고 숨김 단추도 그리지 않는다
+  let hasPostHide;
+  const typeColumn = () => `${hasPostType === true ? ', post_type' : ''}${hasPostHide === true ? ', hidden_at' : ''}`;
   const missingFunction = (error) => Boolean(error) && (error.code === 'PGRST202' || error.code === '42883'
     || /could not find the function|function [^ ]* ?(\([^)]*\) )?does not exist/i.test(String(error.message ?? '')));
   // 새 함수를 불러 보고, 없는 DB면 예전 방식(legacy)으로 한다 → { rich, data }
@@ -492,6 +541,7 @@ export function createApi(client, { now = () => new Date() } = {}) {
   };
   const normMessageRest = (m, { replyTo, format, html }) => ({
     ...m,
+    is_bot: Boolean(m.is_bot), // NIM 봇 글 (R0022 뒤에만 옴)
     mine: Boolean(m.mine), // 서버가 '내 메시지 아님'을 null로 줄 때가 있어(비회원 메시지를 회원이 볼 때) true/false로 맞춘다
     format,
     html,
@@ -575,6 +625,23 @@ export function createApi(client, { now = () => new Date() } = {}) {
       const res = await client.from('tboard_posts').select('post_type').limit(1);
       if (!res.error) hasPostType = true;
       else if (res.error.code === '42703' || /post_type/.test(String(res.error.message ?? ''))) hasPostType = false;
+    } catch { /* 모르는 채로 둔다 */ }
+  }
+
+  // HTML 원문 글 검사: 관리자만, R0025 뒤에만, 게시글 형식에서만 (서버 지킴이도 같은 규칙)
+  function checkPage(user, type) {
+    if (!user?.isAdmin) throw new Error('관리자만 HTML 글을 쓸 수 있어요.');
+    if (hasPostHide !== true) throw new Error('HTML 글은 DB 변경(R0025)이 적용된 뒤에 쓸 수 있어요. 새로고침해 주세요.');
+    if (!POST_SUB_TYPES.includes(type)) throw new Error('HTML 글은 게시글 형식에서만 쓸 수 있어요.');
+  }
+
+  // R0025(숨김 칸)가 적용된 DB인지 한 번 알아본다 (detectPostType과 같은 방식)
+  async function detectPostHide() {
+    if (hasPostHide !== undefined) return;
+    try {
+      const res = await client.from('tboard_posts').select('hidden_at').limit(1);
+      if (!res.error) hasPostHide = true;
+      else if (res.error.code === '42703' || /hidden_at/.test(String(res.error.message ?? ''))) hasPostHide = false;
     } catch { /* 모르는 채로 둔다 */ }
   }
 
@@ -758,7 +825,7 @@ export function createApi(client, { now = () => new Date() } = {}) {
       const postId = Number(id);
       if (!Number.isInteger(postId) || postId < 1) throw new Error('글을 찾을 수 없습니다.');
       if (countView) unwrap(await client.rpc('increment_views', { p_id: postId }));
-      await detectPostType(); // 글 형식 칸이 있는지 아직 모르면 먼저 알아본다 (게시판-채팅 글을 댓글 글로 잘못 그리지 않게)
+      await Promise.all([detectPostType(), detectPostHide()]); // 글 형식·숨김 칸이 있는지 아직 모르면 먼저 알아본다 (게시판-채팅 글을 댓글 글로 잘못 그리지 않게)
       // 댓글 형식 칸(R0005)이 없는 DB면 "칸이 없다"는 오류가 온다 → 칸을 빼고 다시 읽는다 (그 댓글은 모두 일반 텍스트)
       const readPost = (withFormat) => client
         .from('tboard_posts')
@@ -793,6 +860,10 @@ export function createApi(client, { now = () => new Date() } = {}) {
         ...post,
         content_format: CONTENT_FORMATS.includes(post.content_format) ? post.content_format : 'text',
         post_type: type.value,
+        // HTML 원문 글(R0025): 화면이 격리된 칸에서 그린다
+        isPage: post.content_format === 'page',
+        // 숨긴 글(R0025): 관리자·작성자·지정 회원에게만 온다
+        hidden: Boolean(post.hidden_at),
         hasChat,
         chatId,
         // 채팅이 붙은 글에 남아 있는 예전 댓글 (오락실 글이 R0011 전에 받은 댓글): 화면이 채팅 위에 접어서 읽기만 보여 준다
@@ -819,16 +890,34 @@ export function createApi(client, { now = () => new Date() } = {}) {
     async createPost({ postType, ...input }) {
       const user = await api.requireLogin();
       const row = validatePost(input);
-      const type = requirePostType(postType, { collections: api.collectionsReady() });
+      const type = requirePostType(postType, { collections: api.collectionsReady(), extra: api.htmlPostsReady() });
       if (type === 'chat') throw new Error('채팅 글은 채팅방 이름만 써서 만들어요.');
       if (type === 'arcade') row.title = arcadeTitle(row.title);
       if (row.board === NOTICE_BOARD && !user?.isAdmin) throw new Error('공지사항은 관리자만 쓸 수 있어요.');
+      if (row.content_format === 'page') checkPage(user, type);
       if (type !== DEFAULT_POST_TYPE) {
         if (!api.postTypesReady()) throw new Error('글 형식은 DB 변경(R0009)이 적용된 뒤에 고를 수 있어요. 새로고침해 주세요.');
         row.post_type = type;
       }
       const data = unwrap(await client.from('tboard_posts').insert(row).select('id').single());
       return data.id;
+    },
+
+    // 게시글-없음·HTML 원문 글·글 숨김을 쓸 수 있는지 (DB에 R0025가 적용되어 숨김 칸을 읽었을 때만 true)
+    htmlPostsReady() {
+      return hasPostHide === true && hasPostType === true;
+    },
+
+    // 관리자: 글 숨기기·드러내기 (R0025). viewers = 숨긴 글을 볼 수 있는 회원 id 목록 (통째로 바꾼다)
+    async adminSetPostHidden(id, hidden, viewers = []) {
+      if (!api.htmlPostsReady()) throw new Error('글 숨기기는 DB 변경(R0025)이 적용된 뒤에 쓸 수 있어요. 새로고침해 주세요.');
+      await adminRpc('admin_set_post_hidden', { p_post: Number(id), p_hidden: Boolean(hidden), p_viewers: [...new Set(viewers.map(String))] });
+    },
+
+    // 관리자: 숨긴 글을 볼 수 있는 회원 id 목록 (R0025)
+    async adminPostViewers(id) {
+      if (!api.htmlPostsReady()) return [];
+      return ((await adminRpc('admin_post_viewers', { p_post: Number(id) })) ?? []).map((r) => String(r.user_id ?? r));
     },
 
     // 글 형식을 고를 수 있는지 (DB에 R0009가 적용되어 글 형식 칸을 읽었을 때만 true)
@@ -976,6 +1065,7 @@ export function createApi(client, { now = () => new Date() } = {}) {
       const row = validatePost(input);
       if (postType === 'chat') throw new Error('채팅 글은 고칠 수 없어요.');
       if (postType === 'arcade') row.title = arcadeTitle(row.title);
+      if (row.content_format === 'page') checkPage(await api.currentUser(), postType ?? DEFAULT_POST_TYPE);
       const data = unwrap(await client.from('tboard_posts').update(row).eq('id', Number(id)).select('id'));
       if (!data.length) throw new Error('내가 쓴 글만 수정할 수 있습니다. (관리자는 모든 글)');
     },
@@ -1107,6 +1197,12 @@ export function createApi(client, { now = () => new Date() } = {}) {
       return unwrap(await client.rpc('guest_my_name', { p_guest_token: String(guestToken) })) ?? null;
     },
 
+    // 나가기: 이 브라우저의 이름을 바로 놓아준다 → 다른 브라우저에서 같은 이름으로 바로 들어올 수 있다 (R0024 guest_leave. 함수가 없으면 조용히 넘어감)
+    async leaveGuest(guestToken) {
+      if (!guestToken) return;
+      try { await client.rpc('guest_leave', { p_guest_token: String(guestToken) }); } catch { /* 무시 */ }
+    },
+
     // ── 비회원 글 (등록된 이름 + 비밀번호, 서버 함수로만 처리) ──
     // 작성자 이름은 서버가 이 기기에 등록된 이름으로 정한다 (name은 화면 검사용)
     // postType: 글 형식 (없으면 게시판-댓글 → 예전 함수 그대로. 다른 형식은 R0009의 새 함수 guest_create_typed_post)
@@ -1224,7 +1320,7 @@ export function createApi(client, { now = () => new Date() } = {}) {
       if (res.error) res = await read('slug, name, sort');
       const { data, error } = res;
       if (!error) setBoards(data);
-      await Promise.all([detectTrash(), detectPostType()]);
+      await Promise.all([detectTrash(), detectPostType(), detectPostHide()]);
       collectionMode = api.collectionsReady();
       return BOARDS;
     },
@@ -1293,6 +1389,52 @@ export function createApi(client, { now = () => new Date() } = {}) {
       err.status = status;
       err.waitSeconds = status === 429 ? Math.max(1, Math.min(3600, Number(body?.wait_seconds) || 60)) : null;
       throw err;
+    },
+
+    // NIM 봇 방에서 답 받기 (관리자만). 함수가 방의 최근 대화를 DB에서 읽어 NIM에 묻고 답을 봇 글로 남긴다
+    // → true(답 저장됨) / 실패하면 한국어 오류, 429면 err.status = 429
+    async askNim(roomId, model = '') {
+      const room = Number(roomId);
+      const picked = cleanNimModel(model);
+      if (!Number.isSafeInteger(room) || room < 1) throw new Error('방 번호가 올바르지 않아요.');
+      const user = await api.currentUser();
+      if (!user?.isAdmin) throw new Error('관리자만 할 수 있어요.');
+      if (typeof client.functions?.invoke !== 'function') throw new Error('함수를 부를 수 없어요.');
+      let res;
+      try {
+        res = await client.functions.invoke(NIM_FUNCTION, { body: picked ? { room_id: room, model: picked } : { room_id: room } });
+      } catch {
+        throw new Error('NIM 함수에 연결하지 못했어요. 잠시 뒤 다시 보내 주세요.');
+      }
+      const { error } = res ?? {};
+      if (!error) return true;
+      const status = Number(error.context?.status) || null;
+      let body = null;
+      try { body = typeof error.context?.json === 'function' ? await error.context.json() : null; } catch { body = null; }
+      const fallback = status === 429 ? 'NVIDIA 사용 한도에 걸렸어요. 잠시 뒤 다시 보내 주세요.'
+        : status === 403 ? '관리자만 할 수 있어요.' : 'NIM이 답하지 못했어요. 잠시 뒤 다시 보내 주세요.';
+      const err = new Error(typeof body?.error === 'string' && body.error.trim() ? body.error.trim().slice(0, 200) : fallback);
+      err.status = status;
+      throw err;
+    },
+
+    // NIM 봇 방에서 고를 수 있는 모델 목록 (관리자만) → { models: [...], default: '기본 모델' }
+    // 함수가 NVIDIA 목록을 받아 대화용이 아닌 모델을 뺀다. 실패하면 오류 (기본 모델만 쓰면 된다)
+    async nimModels(roomId) {
+      const user = await api.currentUser();
+      if (!user?.isAdmin) throw new Error('관리자만 할 수 있어요.');
+      if (typeof client.functions?.invoke !== 'function') throw new Error('함수를 부를 수 없어요.');
+      let res;
+      try {
+        res = await client.functions.invoke(NIM_FUNCTION, { body: { action: 'models', room_id: Number(roomId) } });
+      } catch {
+        throw new Error('모델 목록을 받지 못했어요.');
+      }
+      const { data, error } = res ?? {};
+      if (error) throw new Error('모델 목록을 받지 못했어요.');
+      const models = [...new Set((Array.isArray(data?.models) ? data.models : []).map(cleanNimModel).filter(Boolean))];
+      const def = cleanNimModel(data?.default) || models[0] || '';
+      return { models: def && !models.includes(def) ? [def, ...models] : models, default: def };
     },
 
     // 비회원 탈퇴: 등록된 이름만 해제한다 (글·채팅은 그대로)

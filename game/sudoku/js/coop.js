@@ -8,14 +8,16 @@
 // - 아이템전(items: true, 기획 docs/design/sudoku-item/plan.md): 들어올 때 무작위 아이템 1개, 숨은 선물 칸(빈칸의 25%)을
 //   맞히면 1개 더. 쓰면(use) 나를 뺀 모두에게 미니게임(방패만 나에게). 미니게임에서 쳐내기·때리기·터뜨리기는 +1점(bonus)
 //   선물 칸·아이템 종류는 판정 담당이 정해 이벤트에 담는다. 미니게임 진행은 맞은 사람 화면에서만 (items.js의 Effects)
-import { stagePuzzle, toText, fromText, STAGES, LEVELS } from './sudoku.js?v=1b15db8';
-import { MAX_PLAYERS, COLORS, cleanName, isId, isValidPlayer } from '../../common/util.js?v=1b15db8';
-import { isItem, isAttack, randomItem, pickGifts, BONUS } from './items.js?v=1b15db8';
+//   맞은 사람 화면은 지금 당하고 있는 효과 목록이 바뀔 때만 알린다(fx) → 상태 fx에 담겨 모두의 이름표 아래에 보임
+import { stagePuzzle, toText, fromText, STAGES, LEVELS } from './sudoku.js?v=ef2ed8f';
+import { MAX_PLAYERS, COLORS, cleanName, isId, isValidPlayer } from '../../common/util.js?v=ef2ed8f';
+import { isItem, isAttack, randomItem, pickGifts, BONUS, PRIZE, PRIZE_MAX, isFxList } from './items.js?v=ef2ed8f';
 
 export { MAX_PLAYERS, COLORS };
-export const POINTS = { hit: 10, miss: -5, bonus: 1 };
+export const POINTS = { hit: 10, miss: -5, bonus: 1 }; // bonus는 n이 없을 때(예전 이벤트) 기본값
 /** 한 사람이 받을 수 있는 +1점 횟수의 상한 (쌓이기만 하는 것을 막음) */
 const CREDIT_MAX = 200;
+const isPrize = (n) => Number.isInteger(n) && n >= 1 && n <= PRIZE_MAX;
 
 const isCell = (i) => Number.isInteger(i) && i >= 0 && i <= 80;
 const isGiftList = (g) => Array.isArray(g) && g.length <= 81 && g.every(isCell) && new Set(g).size === g.length;
@@ -39,12 +41,13 @@ function isValidEvent(e) {
     return Number.isInteger(e.i) && e.i >= 0 && e.i <= 80 && Number.isInteger(e.d) && e.d >= 1 && e.d <= 9;
   }
   if (e.type === 'use') return isItem(e.item);
-  if (e.type === 'bonus') return true;
+  if (e.type === 'bonus') return e.n === undefined || isPrize(e.n);
+  if (e.type === 'fx') return isFxList(e.list);
   return false;
 }
 
 export class CoopGame {
-  constructor({ level, stage, round = 1, phase = 'wait', values, owner, wrong, players = {}, order = [], seq = 0, items = false, gifts, bags, credit }) {
+  constructor({ level, stage, round = 1, phase = 'wait', values, owner, wrong, players = {}, order = [], seq = 0, items = false, gifts, bags, credit, fx }) {
     this.round = round; // 같은 방에서 몇 번째 판인지
     this.phase = phase; // 'wait' 대기실 | 'play' 진행 중
     this.items = items === true; // 아이템전인지
@@ -52,6 +55,7 @@ export class CoopGame {
     if (gifts) this.gifts = new Set(gifts); // 아직 아무도 맞히지 않은 숨은 선물 칸
     this.bags = structuredClone(bags ?? {});     // id → { 아이템: 개수 } (화면에는 본인 것만 보임)
     this.credit = structuredClone(credit ?? {}); // id → 미니게임에서 더 받을 수 있는 +1점 횟수
+    this.fx = structuredClone(fx ?? {});         // id → 지금 당하고 있는 효과 목록 (걸린 순서, 이름표 아래)
     if (values) this.values = values.slice();
     if (owner) this.owner = owner.slice(); // 칸을 채운 사람 id
     if (wrong) for (const [i, d, id] of wrong) this.wrong.set(i * 10 + d, id); // 틀린 숫자: 칸×10+숫자 → 틀린 사람 id
@@ -108,6 +112,7 @@ export class CoopGame {
     if (s.gifts !== undefined && !isGiftList(s.gifts)) return false;
     if (s.bags !== undefined && !(s.bags && typeof s.bags === 'object' && Object.entries(s.bags).every(([id, b]) => isId(id) && isBag(b)))) return false;
     if (s.credit !== undefined && !(s.credit && typeof s.credit === 'object' && Object.entries(s.credit).every(([id, n]) => isId(id) && Number.isInteger(n) && n >= 0 && n <= CREDIT_MAX))) return false;
+    if (s.fx !== undefined && !(s.fx && typeof s.fx === 'object' && !Array.isArray(s.fx) && Object.entries(s.fx).every(([id, l]) => isId(id) && isFxList(l)))) return false;
     return s.order.every((id) => isValidPlayer(s.players[id]) && Number.isInteger(s.players[id].score));
   }
 
@@ -117,7 +122,7 @@ export class CoopGame {
       values: toText(this.values), owner: this.owner.slice(),
       wrong: [...this.wrong].map(([k, id]) => [Math.floor(k / 10), k % 10, id]),
       players: structuredClone(this.players), order: this.order.slice(),
-      ...(this.items ? { items: true, gifts: [...this.gifts].sort((a, b) => a - b), bags: structuredClone(this.bags), credit: structuredClone(this.credit) } : {}),
+      ...(this.items ? { items: true, gifts: [...this.gifts].sort((a, b) => a - b), bags: structuredClone(this.bags), credit: structuredClone(this.credit), fx: structuredClone(this.fx) } : {}),
     };
   }
 
@@ -149,6 +154,8 @@ export class CoopGame {
   bagOf(id) { return this.bags[id] ?? {}; }
   /** 아이템 개수 */
   countOf(id, item) { return this.bags[id]?.[item] ?? 0; }
+  /** 그 사람이 지금 당하고 있는 효과 목록 (걸린 순서) */
+  fxOf(id) { return this.fx[id] ?? []; }
 
   /** 점수 순위 (같은 점수면 먼저 들어온 순서) */
   ranking() {
@@ -192,9 +199,17 @@ export class CoopGame {
       return this.#emit({ type: 'use', player: id, item: req.item });
     }
     if (req?.type === 'bonus') {
-      // 미니게임 +1점: 맞은 아이템 수만큼만 (폭탄 3·두더지 4·풍선 8)
-      if (!this.items || !this.players[id] || !this.playing || !(this.credit[id] > 0)) return null;
-      return this.#emit({ type: 'bonus', player: id });
+      // 미니게임 점수: 맞은 아이템이 준 점수만큼만 (얼음 9·폭탄 3×2·두더지 4·풍선 8·물 5)
+      const n = req.n ?? POINTS.bonus;
+      if (!isPrize(n)) return null;
+      if (!this.items || !this.players[id] || !this.playing || !((this.credit[id] ?? 0) >= n)) return null;
+      return this.#emit({ type: 'bonus', player: id, n });
+    }
+    if (req?.type === 'fx') {
+      // 내 화면의 효과 목록이 바뀜 (맞은 사람 화면이 바뀔 때만 보냄). 같은 목록이면 무시
+      if (!this.items || !this.players[id] || !isFxList(req.list)) return null;
+      if (this.fxOf(id).join() === req.list.join()) return null;
+      return this.#emit({ type: 'fx', player: id, list: req.list.slice() });
     }
     return null;
   }
@@ -268,6 +283,7 @@ export class CoopGame {
         this.gifts = new Set(e.gifts ?? []);
         this.bags = {};
         this.credit = {};
+        this.fx = {};
         for (const [id, item] of Object.entries(e.give ?? {})) if (this.players[id]) this.#give(id, item);
       }
     } else if (e.type === 'hit') {
@@ -287,16 +303,22 @@ export class CoopGame {
       if (!this.items || this.countOf(e.player, e.item) < 1) return 'gap';
       this.bags[e.player][e.item] -= 1;
       if (!this.bags[e.player][e.item]) delete this.bags[e.player][e.item];
-      // 공격 아이템: 맞은 사람들이 미니게임에서 +1점을 받을 수 있는 횟수
+      // 공격 아이템: 맞은 사람들이 미니게임에서 받을 수 있는 점수 (횟수 × 한 번 점수)
       if (isAttack(e.item) && BONUS[e.item]) {
+        const gain = BONUS[e.item] * (PRIZE[e.item] ?? 1);
         for (const id of this.order) {
-          if (id !== e.player) this.credit[id] = Math.min(CREDIT_MAX, (this.credit[id] ?? 0) + BONUS[e.item]);
+          if (id !== e.player) this.credit[id] = Math.min(CREDIT_MAX, (this.credit[id] ?? 0) + gain);
         }
       }
     } else if (e.type === 'bonus') {
-      if (!this.items || !(this.credit[e.player] > 0)) return 'gap';
-      this.credit[e.player] -= 1;
-      this.players[e.player].score += POINTS.bonus;
+      const n = e.n ?? POINTS.bonus;
+      if (!this.items || !((this.credit[e.player] ?? 0) >= n)) return 'gap';
+      this.credit[e.player] -= n;
+      this.players[e.player].score += n;
+    } else if (e.type === 'fx') {
+      if (!this.items) return 'gap';
+      if (e.list.length) this.fx[e.player] = e.list.slice();
+      else delete this.fx[e.player];
     }
     this.seq = e.seq;
     return 'ok';
