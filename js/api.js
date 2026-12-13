@@ -6,6 +6,8 @@
 import { cleanImagePath, firstImage } from './sanitize.js';
 import { BOARD_MAX_DEPTH, boardTree, hiddenByAncestor } from './board-tree.js';
 import { cleanDocsPath, cleanDocDeletePath } from './docs-board.js';
+import { safeLinkUrl } from './link-post.js';
+import { setPreviewLoader } from './link-preview.js';
 import {
   CHAT_BUCKET, CHAT_LIMITS, ROOM_STATES, cleanChatFilePath, cleanFileName, isReactionEmoji, roomState, splitReply, validateChatMessage, validateReplyMessage,
 } from './chat-rich.js';
@@ -81,8 +83,16 @@ export const BOARD_TYPES = [
   { value: 'normal', label: '일반', icon: '📝', hint: '글을 쓰고 댓글·채팅을 달아요 (지금까지의 게시판)' },
   { value: 'folder', label: '폴더', icon: '📁', hint: '글은 쓸 수 없고 하위 게시판을 모아 두는 곳이에요' },
   { value: 'aggregate', label: '종합', icon: '🗂️', hint: '하위 게시판(3단계 아래까지)의 글을 모아 보여 줘요. 글은 쓸 수 없어요' },
-  { value: 'docs', label: '문서', icon: '📄', hint: 'Docs 아래 폴더의 파일을 글 목록처럼 보여 줘요. 글은 쓸 수 없어요' },
+  { value: 'docs', label: '문서', icon: '📄', hint: 'Docs 아래 폴더의 파일과 글을 날짜순으로 같이 보여 줘요. 글도 쓸 수 있어요' },
 ];
+// 게시판 글 목록 순서 (R0027, 2026-12-13): 관리자가 게시판마다 고른다. 칸이 없는 DB에서는 모두 글 번호 최신순
+export const POST_SORTS = [
+  { value: 'id_desc', label: '글 번호 최신순' },
+  { value: 'created_desc', label: '작성일 최신순' },
+  { value: 'created_asc', label: '작성일 오래된순' },
+];
+export const DEFAULT_POST_SORT = 'id_desc';
+
 export const DEFAULT_BOARD_TYPE = 'normal';
 // 늘 일반인 특수 게시판 (DB 제약 tboard_boards_special_type과 같다)
 export const FIXED_NORMAL_BOARDS = ['notice', 'trash', 'chat', 'arcade'];
@@ -99,7 +109,8 @@ export function aggregateBoards(slug) {
   const out = [];
   const walk = (parent) => {
     for (const b of BOARDS.filter((x) => x.parent === parent)) {
-      if (b.slug !== TRASH_BOARD && (b.type ?? DEFAULT_BOARD_TYPE) === 'normal') out.push(b.slug);
+      // 문서 게시판의 글도 모은다 (R0030, 2026-12-13)
+      if (b.slug !== TRASH_BOARD && ['normal', 'docs'].includes(b.type ?? DEFAULT_BOARD_TYPE)) out.push(b.slug);
       walk(b.slug);
     }
   };
@@ -222,6 +233,8 @@ export function setBoards(rows) {
       // 게시판 종류 (R0012). 모르는 값·칸 없음은 일반. 문서 게시판만 폴더 경로가 있다
       type: BOARD_TYPES.some((t) => t.value === r.board_type) ? r.board_type : DEFAULT_BOARD_TYPE,
       docsPath: r.board_type === 'docs' && typeof r.docs_path === 'string' ? r.docs_path : null,
+      postSort: POST_SORTS.some((x) => x.value === r.post_sort) ? r.post_sort : DEFAULT_POST_SORT,
+      listStyle: LIST_STYLES.some((x) => x.value === r.list_style) ? r.list_style : DEFAULT_LIST_STYLE,
     }))));
 }
 
@@ -257,6 +270,16 @@ const LIST_COLUMNS = 'id, board, title, author, is_guest, user_id, views, create
 // 목록 썸네일: 본문 첫 사진의 버킷 안 경로 (DB 자동 생성 칸, TDba 요청서 docs/02.list-thumb/tdba-request.md)
 // 이 칸이 아직 없는 DB에서는 오류를 보고 빼고 다시 읽은 뒤, 사진이 든 html 글의 본문만 따로 받아 첫 사진을 찾는다
 const THUMB_COLUMN = 'thumb_path';
+// 주소만 있는 글의 주소 (DB 자동 생성 칸, R0028 docs/28.board-v2/tdba-request.md). 없는 DB에서는 빼고 다시 읽는다 (그때는 모두 보통 글)
+const LINK_COLUMN = 'link_url';
+// 인스타형 목록(R0028 list_style = feed)은 본문을 같이 받는다 → 한 번에 받는 글 수를 줄인다
+export const FEED_PAGE_SIZE = 10;
+// 게시판 목록 모양 (R0028): 리스트형(기본) / 인스타형
+export const LIST_STYLES = [
+  { value: 'list', label: '리스트형', hint: '줄마다 제목·작은 사진 (지금 모양)' },
+  { value: 'feed', label: '인스타형', hint: '글마다 큰 사진 넘기기 칸과 본문 앞부분' },
+];
+export const DEFAULT_LIST_STYLE = 'list';
 // 글 하나를 읽을 때 가져오는 칸 (검색용 content_text는 본문과 내용이 겹쳐서 가져오지 않는다)
 const POST_COLUMNS = 'id, board, title, content, content_format, user_id, author, is_guest, views, created_at, updated_at';
 // 휴지통 글에만 값이 있는 칸 (DB 변경 R0007): 삭제 시각, 원래 게시판, 삭제한 회원, 삭제한 사람 이름
@@ -280,9 +303,10 @@ export function isChatBoard(slug) {
   return BOARDS.some((b) => b.slug === slug && b.kind === 'chat');
 }
 
-// 글을 쓸 수 있는 게시판 (채팅형 게시판·휴지통·일반이 아닌 게시판(폴더·종합·문서, R0012)은 뺀다)
+// 글을 쓸 수 있는 게시판 (채팅형 게시판·휴지통·폴더·종합 게시판은 뺀다). 문서 게시판도 글을 받는다 (R0030, 2026-12-13 사용자 요청)
+export const POST_BOARD_TYPES = ['normal', 'docs'];
 export function postBoards() {
-  return BOARDS.filter((b) => b.kind !== 'chat' && b.slug !== TRASH_BOARD && (b.type ?? DEFAULT_BOARD_TYPE) === 'normal');
+  return BOARDS.filter((b) => b.kind !== 'chat' && b.slug !== TRASH_BOARD && POST_BOARD_TYPES.includes(b.type ?? DEFAULT_BOARD_TYPE));
 }
 
 // 이 사람이 글을 쓸 수 있는 게시판 (공지사항은 관리자만)
@@ -323,7 +347,7 @@ export function normalizeEmail(value) {
 export function requireBoard(slug) {
   if (isChatBoard(slug)) throw new Error('채팅 게시판에는 글을 쓸 수 없어요. 다른 게시판을 골라 주세요.');
   if (slug === TRASH_BOARD) throw new Error('휴지통에는 글을 쓸 수 없어요.');
-  if (boardTypeOf(slug) !== DEFAULT_BOARD_TYPE) throw new Error(`${boardTypeInfo(boardTypeOf(slug)).label} 게시판에는 글을 쓸 수 없어요. 일반 게시판을 골라 주세요.`);
+  if (!POST_BOARD_TYPES.includes(boardTypeOf(slug))) throw new Error(`${boardTypeInfo(boardTypeOf(slug)).label} 게시판에는 글을 쓸 수 없어요. 일반·문서 게시판을 골라 주세요.`);
   if (!BOARDS.some((b) => b.slug === slug)) throw new Error('게시판을 선택해 주세요.');
   return slug;
 }
@@ -442,8 +466,11 @@ function unwrapWithCount({ data, error, count }) {
 }
 
 function summarize(row, now) {
-  const { comments, ...rest } = row;
-  return { ...rest, post_type: postTypeInfo(row.post_type).value, hidden: Boolean(row.hidden_at), commentCount: comments?.[0]?.count ?? 0, isNew: isNew(row.created_at, now) };
+  const { comments, link_url: linkRaw, ...rest } = row;
+  const type = postTypeInfo(row.post_type).value;
+  // 주소만 있는 글(R0028): 게시글 형식만 (채팅·오락실 글은 제외). DB 값도 http·https 주소인지 다시 본다
+  const linkUrl = POST_SUB_TYPES.includes(type) && row.content_format !== 'page' ? safeLinkUrl(linkRaw) : null;
+  return { ...rest, post_type: type, hidden: Boolean(row.hidden_at), linkUrl, commentCount: comments?.[0]?.count ?? 0, isNew: isNew(row.created_at, now) };
 }
 
 // 휴지통 글의 삭제 정보 (화면용). row: 휴지통 칸, post: 그 글(작성자 견줌용)
@@ -469,6 +496,7 @@ export const ROUTINE_MD_FUNCTION = 'ttt001md-api';
 export const ROUTINES = ['MD', 'CHAT'];
 // NIM 봇 방(채팅방 bot_kind = 'nim')에서 답을 받는 Edge Function (R0022, TDba D0015, 2026-12-09 작업 로그 69장)
 export const NIM_FUNCTION = 'nim-chat';
+export const LINK_PREVIEW_FUNCTION = 'link-preview';
 export const isNimRoom = (room) => room?.bot_kind === 'nim';
 // 고른 NIM 모델 이름 모양 (함수 nim-chat의 MODEL_RE와 같음. 실제로 쓸 수 있는지는 함수가 NVIDIA 목록으로 확인)
 export const cleanNimModel = (v) => (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{2,127}$/.test(v.trim()) ? v.trim() : '');
@@ -479,6 +507,14 @@ export function claudeSessionUrl(raw) {
 }
 
 export function createApi(client, { now = () => new Date() } = {}) {
+  // 링크 미리 보기: 서버 함수 link-preview가 사이트를 읽고 DB(R0029)에 기억한다 (기획 1-6, 사용자 결정 2026-12-13)
+  if (typeof client?.functions?.invoke === 'function') {
+    setPreviewLoader(async (urls) => {
+      const { data, error } = await client.functions.invoke(LINK_PREVIEW_FUNCTION, { body: { urls } });
+      if (error) throw error;
+      return data?.previews && typeof data.previews === 'object' ? data.previews : {};
+    });
+  }
   let cachedUser; // undefined = 아직 모름, null = 로그아웃
   // DB에 게시판 종류 칸(tboard_boards.kind, R0003)이 있는지. true면 채팅형 게시판 방식, 그 밖(false·모름)이면 예전 "채팅" 메뉴 방식
   // (R0003 적용 전 DB에서도 화면이 깨지지 않게 한다. 모름일 때 예전 방식이 안전하다: R0003 뒤 DB에서도 예전 호출이 그대로 동작한다)
@@ -499,6 +535,8 @@ export function createApi(client, { now = () => new Date() } = {}) {
   let hasTree;
   // 게시판 종류 칸(tboard_boards.board_type·docs_path, DB 변경 R0012 docs/12.board-types/tdba-request.md)이 있는지 (undefined = 아직 모름)
   let hasBoardType;
+  let hasPostSort; // 게시판 글 순서 칸(post_sort, R0027)이 있는지
+  let hasListStyle; // 게시판 목록 모양 칸(list_style, R0028)이 있는지
   // 글 형식 칸(tboard_posts.post_type, DB 변경 R0009 docs/09.post-type/tdba-request.md)이 있는지. 게시판 목록을 읽을 때 한 번 알아본다 (undefined = 아직 모름)
   // 없으면 글쓰기에 형식 고르기를 보이지 않고 모든 글을 게시판-댓글로 다룬다 (R0009 적용 전 DB에서도 지금처럼 동작한다)
   let hasPostType;
@@ -556,10 +594,15 @@ export function createApi(client, { now = () => new Date() } = {}) {
   // 이 화면에서 방금 올린 첨부의 내용 (경로 → Blob). 보낸 사진을 서버에서 다시 받지 않고 바로 보여 준다
   const localFiles = new Map();
 
-  const listColumns = () => `${hasThumbColumn ? `${LIST_COLUMNS}, ${THUMB_COLUMN}` : LIST_COLUMNS}${typeColumn()}`;
-  // 썸네일 칸이 없다는 오류인지 (그렇다면 칸을 빼고 다시 읽게 표시한다)
+  // 주소만 있는 글 칸(link_url, R0028 docs/28.board-v2/)이 있는지. 없다는 오류를 한 번 보면 이 화면에서는 다시 묻지 않는다 (undefined = 아직 모름)
+  let hasLinkColumn;
+  const listColumns = () => `${hasThumbColumn ? `${LIST_COLUMNS}, ${THUMB_COLUMN}` : LIST_COLUMNS}${hasLinkColumn !== false ? `, ${LINK_COLUMN}` : ''}${typeColumn()}`;
+  // 썸네일 칸·주소 칸이 없다는 오류인지 (그렇다면 칸을 빼고 다시 읽게 표시한다)
   function missingThumbColumn(res) {
-    if (!hasThumbColumn || !res?.error || !new RegExp(THUMB_COLUMN).test(String(res.error.message ?? ''))) return false;
+    const msg = String(res?.error?.message ?? '');
+    if (!res?.error) return false;
+    if (hasLinkColumn !== false && new RegExp(`\\b${LINK_COLUMN}\\b`).test(msg)) { hasLinkColumn = false; return true; }
+    if (!hasThumbColumn || !new RegExp(THUMB_COLUMN).test(msg)) return false;
     hasThumbColumn = false;
     return true;
   }
@@ -752,17 +795,22 @@ export function createApi(client, { now = () => new Date() } = {}) {
     // 돌려주는 글마다 thumbUrl(본문 첫 사진의 공개 주소, 없으면 null)이 붙는다
     // collection: 'arcade'면 오락실 모아 보기 — 게시판과 상관없이 볼 수 있는 모든 오락실 형식 글(휴지통 제외. 모아 보기 방식 R0010 뒤에만)
     // boards: 종합 게시판(R0012)일 때 모아 볼 게시판 주소들 (aggregateBoards). 비어 있으면 서버에 묻지 않고 빈 목록
-    async listPosts({ board = 'all', q = '', page = 1, pageSize = 15, collection = null, boards = null } = {}) {
+    // withContent: 본문(content)도 받는다 (인스타형 목록, R0028)
+    async listPosts({ board = 'all', q = '', page = 1, pageSize = 15, collection = null, boards = null, withContent = false } = {}) {
       const arcadeAll = collection === 'arcade' && hasPostType === true;
       if (Array.isArray(boards) && !boards.length) return { posts: [], notices: [], total: 0, page: 1, totalPages: 1 };
       const keyword = sanitizeKeyword(q);
       // 본문 검색은 태그를 뺀 글자 칸(content_text)에서 한다. 그 칸이 없는 DB에서는 content로 찾는다
       let contentColumn = 'content_text';
+      // 한 게시판 목록이면 그 게시판의 글 순서(R0027), 모아 보는 목록은 늘 글 번호 최신순
+      const single = !arcadeAll && !Array.isArray(boards) && board !== 'all';
+      const sortBy = (single && BOARDS.find((b) => b.slug === board)?.postSort) || DEFAULT_POST_SORT;
       const query = (from) => {
         let req = client
           .from('tboard_posts')
-          .select(listColumns(), { count: 'exact' })
-          .order('id', { ascending: false })
+          .select(withContent ? `${listColumns()}, content` : listColumns(), { count: 'exact' });
+        if (sortBy !== DEFAULT_POST_SORT) req = req.order('created_at', { ascending: sortBy === 'created_asc' });
+        req = req.order('id', { ascending: sortBy === 'created_asc' })
           .range(from, from + pageSize - 1);
         if (arcadeAll) req = req.eq('post_type', 'arcade').neq('board', TRASH_BOARD);
         else if (Array.isArray(boards)) req = req.in('board', boards.filter((b) => b !== TRASH_BOARD && !HIDDEN_BOARDS.has(b)));
@@ -779,11 +827,11 @@ export function createApi(client, { now = () => new Date() } = {}) {
       };
       const run = async (from) => {
         let res = await query(from);
-        if (missingThumbColumn(res)) res = await query(from);
+        for (let i = 0; i < 2 && missingThumbColumn(res); i += 1) res = await query(from);
         if (res.error && keyword && contentColumn === 'content_text' && /content_text/.test(String(res.error.message ?? ''))) {
           contentColumn = 'content';
           res = await query(from);
-          if (missingThumbColumn(res)) res = await query(from);
+          for (let i = 0; i < 2 && missingThumbColumn(res); i += 1) res = await query(from);
         }
         return unwrapWithCount(res);
       };
@@ -803,7 +851,7 @@ export function createApi(client, { now = () => new Date() } = {}) {
         const noticeQuery = () => client.from('tboard_posts').select(listColumns()).eq('board', 'notice')
           .order('id', { ascending: false }).limit(3);
         let res = await noticeQuery();
-        if (missingThumbColumn(res)) res = await noticeQuery();
+        for (let i = 0; i < 2 && missingThumbColumn(res); i += 1) res = await noticeQuery();
         notices = unwrap(res);
       }
 
@@ -1304,9 +1352,15 @@ export function createApi(client, { now = () => new Date() } = {}) {
       // 게시판 종류 칸(board_type·docs_path, R0012)도 같은 방식으로: 없다는 오류면 빼고 다시 읽는다 (그때 모든 게시판이 일반)
       if (recheck && hasBoardType === false) hasBoardType = undefined;
       let withType = hasBoardType !== false;
+      if (recheck && hasPostSort === false) hasPostSort = undefined;
+      let withSort = hasPostSort !== false;
+      if (recheck && hasListStyle === false) hasListStyle = undefined;
+      let withStyle = hasListStyle !== false;
       let res = null;
-      for (let i = 0; i < 4; i += 1) {
-        res = await read(`slug, name, sort, is_private${withKind ? ', kind' : ''}${withTree ? ', parent_slug' : ''}${withType ? ', board_type, docs_path' : ''}`);
+      for (let i = 0; i < 6; i += 1) {
+        res = await read(`slug, name, sort, is_private${withKind ? ', kind' : ''}${withTree ? ', parent_slug' : ''}${withType ? ', board_type, docs_path' : ''}${withSort ? ', post_sort' : ''}${withStyle ? ', list_style' : ''}`);
+        if (withStyle && lacks(res, 'list_style')) { hasListStyle = false; withStyle = false; continue; }
+        if (withSort && lacks(res, 'post_sort')) { hasPostSort = false; withSort = false; continue; }
         if (withType && (lacks(res, 'board_type') || lacks(res, 'docs_path'))) { hasBoardType = false; withType = false; continue; }
         if (withTree && lacks(res, 'parent_slug')) { hasTree = false; withTree = false; continue; }
         if (withKind && lacks(res, 'kind')) { hasKindColumn = false; withKind = false; continue; }
@@ -1314,6 +1368,8 @@ export function createApi(client, { now = () => new Date() } = {}) {
       }
       if (!res.error) {
         if (withType) hasBoardType = true;
+        if (withSort) hasPostSort = true;
+        if (withStyle) hasListStyle = true;
         if (withTree) hasTree = true;
         if (withKind) hasKindColumn = true;
       }
@@ -1323,6 +1379,39 @@ export function createApi(client, { now = () => new Date() } = {}) {
       await Promise.all([detectTrash(), detectPostType(), detectPostHide()]);
       collectionMode = api.collectionsReady();
       return BOARDS;
+    },
+
+    // 게시판마다 글 순서를 고를 수 있는지 (DB에 R0027이 적용되어 post_sort 칸을 읽었을 때만 true)
+    postSortReady() {
+      return hasPostSort === true;
+    },
+
+    // 게시판 글 순서 바꾸기 (R0027 뒤, 관리자만): sort = id_desc | created_desc | created_asc
+    async adminSetBoardSort(slug, sort) {
+      if (!api.postSortReady()) throw new Error('글 순서는 DB 변경(R0027)이 적용된 뒤에 고를 수 있어요.');
+      if (!POST_SORTS.some((x) => x.value === sort)) throw new Error('글 순서를 골라 주세요.');
+      await adminRpc('admin_set_board_sort', { p_slug: String(slug), p_sort: sort });
+      await api.loadBoards();
+    },
+
+    // 게시판마다 목록 모양(리스트형·인스타형)을 고를 수 있는지 (DB에 R0028이 적용되어 list_style 칸을 읽었을 때만 true)
+    listStyleReady() {
+      return hasListStyle === true;
+    },
+
+    // 게시판 목록 모양 바꾸기 (R0028 뒤, 관리자만): style = list | feed
+    async adminSetBoardListStyle(slug, style) {
+      if (!api.listStyleReady()) throw new Error('목록 모양은 DB 변경(R0028)이 적용된 뒤에 고를 수 있어요.');
+      if (!LIST_STYLES.some((x) => x.value === style)) throw new Error('목록 모양을 골라 주세요.');
+      await adminRpc('admin_set_board_list_style', { p_slug: String(slug), p_style: style });
+      await api.loadBoards();
+    },
+
+    // 목록에서 주소만 있는 글을 눌러 바로 주소로 갈 때 조회수를 센다 (글 화면을 거치지 않으므로). 실패해도 조용히
+    async countView(id) {
+      const postId = Number(id);
+      if (!Number.isInteger(postId) || postId < 1) return false;
+      try { return !(await client.rpc('increment_views', { p_id: postId })).error; } catch { return false; }
     },
 
     // 게시판 종류(일반·폴더·종합·문서)를 쓸 수 있는지 (DB에 R0012가 적용되어 종류 칸을 읽었을 때만 true)
