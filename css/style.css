@@ -56,9 +56,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* 카페 정보 */
 .cafe-info { padding: 16px; display: grid; grid-template-columns: 44px 1fr; gap: 10px 12px; align-items: center; }
-.cafe-avatar { width: 44px; height: 44px; border-radius: 12px; background: var(--brand); color: #fff; font-weight: 800; font-size: 20px; display: grid; place-items: center; }
+.cafe-avatar { display: block; flex: none; width: 44px; height: 44px; border-radius: 12px; } /* 하늘 구름 사진 + 파란 J 아이콘 img/icon.png (2026-12-13) */
 .cafe-name { font-size: 15px; }
-.cafe-since { margin: 0; color: var(--text-sub); font-size: 12px; }
 .cafe-stats { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); margin: 6px 0 0; padding-top: 12px; border-top: 1px solid var(--line); text-align: center; }
 .cafe-stats div { display: flex; flex-direction: column; gap: 2px; }
 .cafe-stats dt { color: var(--text-sub); font-size: 11px; }
@@ -611,6 +610,11 @@ body[data-screen="home"] .hero-down:hover { background: #fff; }
 .post-body.link-only { white-space: normal; min-height: 0; }
 .link-card { display: grid; gap: 4px; max-width: 560px; padding: 16px 18px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--brand-soft); color: var(--text); }
 .link-card:hover { border-color: var(--brand); }
+/* 본문 속 주소 카드 (js/inline-links.js): 문단 사이에 들어가므로 위아래 여백만 */
+.post-body .inline-link-card { margin: 8px 0 12px; white-space: normal; }
+.post-body .link-card.inline-link-card { padding: 12px 14px; }
+.post-body li > .inline-link-card, .post-body td > .inline-link-card, .post-body th > .inline-link-card { margin: 6px 0; }
+.post-body .link-card.inline-link-card, .post-body .link-card.inline-link-card * { text-decoration: none; } /* 본문 링크 밑줄(.jb-rich a)이 카드 글자에 먹지 않게 */
 .link-card-site { font-weight: 700; color: var(--brand-dark); }
 .link-card-url { font-size: 13px; color: var(--text-sub); overflow-wrap: anywhere; }
 .link-card-go { justify-self: start; margin-top: 6px; padding: 6px 12px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 13px; font-weight: 700; }
@@ -648,11 +652,12 @@ body[data-screen="home"] .hero-down:hover { background: #fff; }
 @media (prefers-reduced-motion: reduce) { .mc-track { scroll-behavior: auto; } }
 .post-body.has-media { padding-top: 18px; }
 .post-body.media-only { min-height: 0; padding: 8px 0 16px; }
-@media (max-width: 760px) {
-  /* 유튜브 장: 검은 바탕은 영상 칸에만 (글 칸까지 검게 칠해져 글자가 안 보이던 문제, 2026-12-13) */
+/* 유튜브 장: 검은 바탕은 영상 칸에만 (글 칸까지 검게 칠해져 글자가 안 보이던 문제, 2026-12-13).
+   예전에는 이 두 줄이 아래 휴대폰 구역 안에 있어 PC에서는 글 칸이 검게 나왔다 (2026-12-13 사용자 신고) */
 .with-caption .mc-slide.mc-youtube { background: transparent; }
 .with-caption .mc-youtube .mc-media { background: #000; }
-.with-caption .mc-caption { padding: 8px var(--page-x, 14px) 0; }
+@media (max-width: 760px) {
+  .with-caption .mc-caption { padding: 8px var(--page-x, 14px) 0; }
   /* 휴대폰: 사진 칸은 화면 너비 가득 (본문 여백 밖으로) */
   .media-carousel { margin-left: calc(-1 * var(--page-x)); margin-right: calc(-1 * var(--page-x)); border-radius: 0; max-height: none; }
 }
@@ -668,6 +673,11 @@ body[data-screen="home"] .hero-down:hover { background: #fff; }
 .feed-card .post-title-link::after { content: none; }
 .feed-card .feed-title { margin: 0 0 6px; }
 .feed-media .media-carousel { margin-top: 10px; }
+/* 본문 속 주소 카드 (2026-12-13): 넘기기 칸 아래에 작게 */
+.feed-links { display: grid; gap: 8px; margin-top: 10px; }
+.feed-links .link-card { max-width: none; padding: 10px 12px; }
+.feed-links .link-card-image { aspect-ratio: 2.4; }
+.feed-links .link-card-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 /* 사진 + 바로 아래 글을 한 장으로 넘기는 칸 (media-carousel.js with-caption) */
 .media-carousel.with-caption { aspect-ratio: auto; max-height: none; background: transparent; container-type: inline-size; }
 .with-caption .mc-track { height: auto; align-items: flex-start; }
