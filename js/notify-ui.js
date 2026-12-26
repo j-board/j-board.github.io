@@ -1,8 +1,7 @@
 // 상단 🔔 알림함·게시판 제목 옆 알림 단추 (R0032, 기획 v1.6·v1.7)
 // 🔔: 닉네임 옆, 안 읽은 수 배지(10개 넘으면 9+), 누르면 최근 알림(게시판·종류·제목·시각) — 누르면 그 글로 가고 읽음, "모두 읽음"
-// 게시판 알림 단추: 꺼져 있으면 🔕, 하나라도 켜면 🔔 (배지 없음). 일반·문서 = 새 게시글, 캘린더 = 새 일정·일정 알림. 기본 꺼짐
-import { ALERT_ITEMS, NOTICE_KINDS, alertItemsFor, boardName } from './api.js';
-import { enablePush, deviceOn, pushUnsupported } from './push.js';
+// (게시판 제목 옆 알림 단추는 없앴다 — 게시판별 알림은 회원 정보 › 알림 설정에서, 2026-12-18 사용자 결정)
+import { NOTICE_KINDS, boardName } from './api.js';
 
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 function ago(iso) {
@@ -18,8 +17,10 @@ function ago(iso) {
 
 // ── 상단 🔔 ──
 let bellState = { api: null, count: 0, closeDoc: null };
+// 2026-12-20 유리 사이드바: 사이드바 아래 "알림" 줄 (선 아이콘 + 이름 + 안 읽은 수 배지)
+const BELL_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>';
 export function bellHtml() {
-  return '<button type="button" class="bell" id="bell" aria-haspopup="dialog" aria-expanded="false" title="알림"><span aria-hidden="true">🔔</span><span class="sr-only">알림</span><span class="bell-badge" id="bell-badge" hidden></span></button>';
+  return `<button type="button" class="bell side-row" id="bell" aria-haspopup="dialog" aria-expanded="false" title="알림"><span class="mi-icon">${BELL_SVG}<span class="bell-badge" id="bell-badge" hidden></span></span><span class="mi-name">알림</span></button>`;
 }
 async function refreshCount() {
   const badge = document.getElementById('bell-badge');
@@ -29,6 +30,11 @@ async function refreshCount() {
   badge.hidden = !n;
   badge.textContent = n > 9 ? '9+' : String(n);
   document.getElementById('bell')?.setAttribute('aria-label', n ? `알림, 안 읽은 알림 ${n}개` : '알림');
+  // 안 읽은 알림이 있으면 휴대폰 ☰ 단추가 🔔(숫자)로 바뀐다 (2026-12-20 사용자 요청). 누르면 그대로 서랍이 열리고 맨 아래에 알림
+  document.body.classList.toggle('has-unread', n > 0);
+  const sideBadge = document.getElementById('side-open-badge');
+  if (sideBadge) sideBadge.textContent = n > 9 ? '9+' : String(n || '');
+  document.getElementById('side-open')?.setAttribute('aria-label', n ? `메뉴 열기, 안 읽은 알림 ${n}개` : '메뉴 열기');
 }
 function closeBell() {
   document.getElementById('bell-pop')?.remove();
@@ -52,7 +58,12 @@ async function openBell(btn) {
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', '알림');
   pop.innerHTML = '<div class="bell-head"><strong>알림</strong><button type="button" class="btn btn-small btn-ghost" id="bell-all">모두 읽음</button></div><ul class="bell-list" id="bell-list"><li class="bell-empty">불러오는 중…</li></ul><div class="bell-foot"><button type="button" class="btn btn-small btn-ghost" id="bell-more" hidden>더 보기</button><a href="#/account?s=push" class="bell-setting">알림 설정 ›</a></div>';
-  btn.after(pop);
+  // 알림 단추는 유리 사이드바 안(밀어 내리는 칸)이라 상자를 body에 띄운다: PC는 단추 오른쪽, 휴대폰은 화면 아래쪽 가로 가득 (CSS .bell-pop.floating)
+  document.body.appendChild(pop);
+  pop.classList.add('floating');
+  const r = btn.getBoundingClientRect();
+  pop.style.left = `${Math.round(Math.min(r.right + 10, window.innerWidth - pop.offsetWidth - 12))}px`;
+  pop.style.bottom = `${Math.round(Math.max(12, window.innerHeight - r.bottom))}px`;
   btn.setAttribute('aria-expanded', 'true');
   const list = pop.querySelector('#bell-list');
   let last = null;
@@ -94,68 +105,3 @@ export function bindBell(api) {
 // 화면으로 돌아올 때 다시 센다 (실시간 구독은 다음 단계)
 if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshCount(); });
 
-// ── 게시판 제목 옆 알림 단추 ──
-export function boardAlertButtonHtml(board, alerts) {
-  const items = alertItemsFor(board?.type ?? 'normal');
-  if (!items.length) return '';
-  const on = items.filter((i) => alerts?.[board.slug]?.has(i));
-  return `<span class="board-alert-wrap" id="board-alert-wrap"><button type="button" class="board-alert${on.length ? ' on' : ''}" id="board-alert" aria-haspopup="dialog" aria-expanded="false" title="${esc(board.name)} 알림 ${on.length ? '켜짐' : '꺼짐'}"><span aria-hidden="true">${on.length ? '🔔' : '🔕'}</span><span class="sr-only">${esc(board.name)} 알림 설정 (${on.length ? '켜짐' : '꺼짐'})</span></button></span>`;
-}
-// 단추 → 판: 항목 켜고 끄기. 처음 켰는데 이 기기 알림이 꺼져 있으면 "이 기기로 알림 받기"로 이어진다
-export function bindBoardAlert(root, { api, board, alerts, toast, open = false }) {
-  const btn = root.querySelector('#board-alert');
-  if (!btn) return;
-  const items = alertItemsFor(board.type ?? 'normal');
-  const set = alerts?.[board.slug] ?? new Set();
-  const close = () => { root.querySelector('#board-alert-pop')?.remove(); btn.setAttribute('aria-expanded', 'false'); };
-  const draw = (pop, device) => {
-    pop.innerHTML = `
-      <h3>🔔 “${esc(board.name)}” 알림</h3>
-      <p class="hint">이 게시판에서 무엇을 알려 드릴까요? 내가 쓴 글은 알리지 않아요.</p>
-      ${items.map((i) => `<label class="alert-item"><input type="checkbox" value="${i}"${set.has(i) ? ' checked' : ''}><span><strong>${esc(ALERT_ITEMS[i].label)}</strong><small>${esc(ALERT_ITEMS[i].hint)}</small></span></label>`).join('')}
-      <p class="alert-device" id="alert-device">${pushUnsupported() ? esc(pushUnsupported()) + ' 상단 🔔 알림함에서는 볼 수 있어요.'
-        : device ? '이 기기 알림: 켜짐 · <a href="#/account?s=push">기기 관리 ›</a>'
-          : '이 기기 알림: 꺼짐 <button type="button" class="btn btn-small btn-primary" id="alert-enable">이 기기로 알림 받기</button>'}</p>
-      <div class="alert-actions"><button type="button" class="btn btn-small" id="alert-done">완료</button></div>`;
-  };
-  const openPop = async () => {
-    close();
-    const pop = document.createElement('div');
-    pop.className = 'board-alert-pop';
-    pop.id = 'board-alert-pop';
-    pop.setAttribute('role', 'dialog');
-    pop.setAttribute('aria-label', `${board.name} 알림 설정`);
-    btn.after(pop);
-    btn.setAttribute('aria-expanded', 'true');
-    let device = await deviceOn(api).catch(() => false);
-    draw(pop, device);
-    pop.addEventListener('change', async (e) => {
-      const box = e.target.closest('input[type=checkbox]');
-      if (!box) return;
-      box.disabled = true;
-      try {
-        await api.setBoardAlert(board.slug, box.value, box.checked);
-        if (box.checked) set.add(box.value); else set.delete(box.value);
-        if (alerts) alerts[board.slug] = set;
-        btn.classList.toggle('on', set.size > 0);
-        btn.querySelector('[aria-hidden]').textContent = set.size ? '🔔' : '🔕';
-        toast(`${ALERT_ITEMS[box.value].label} 알림을 ${box.checked ? '켰어요' : '껐어요'}.`);
-        // 처음 켰는데 이 기기 알림이 꺼져 있으면 바로 켜기로 이어진다 (브라우저 허용은 이 단추를 누른 뒤에만 묻는다)
-        if (box.checked && !device && !pushUnsupported()) pop.querySelector('#alert-enable')?.focus();
-      } catch (err) {
-        box.checked = !box.checked;
-        toast(err.message);
-      }
-      box.disabled = false;
-    });
-    pop.addEventListener('click', async (e) => {
-      if (e.target.closest('#alert-done')) { close(); btn.focus(); return; }
-      const en = e.target.closest('#alert-enable');
-      if (!en) return;
-      en.disabled = true;
-      try { await enablePush(api); device = true; toast('이 기기로 알림을 받아요.'); draw(pop, true); } catch (err) { toast(err.message); en.disabled = false; }
-    });
-  };
-  btn.addEventListener('click', () => (root.querySelector('#board-alert-pop') ? close() : openPop()));
-  if (open) openPop();
-}

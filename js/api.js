@@ -138,8 +138,22 @@ export function aggregateBoards(slug) {
   const out = [];
   const walk = (parent) => {
     for (const b of BOARDS.filter((x) => x.parent === parent)) {
-      // 문서 게시판의 글도 모은다 (R0030, 2026-12-13)
-      if (b.slug !== TRASH_BOARD && ['normal', 'docs'].includes(b.type ?? DEFAULT_BOARD_TYPE)) out.push(b.slug);
+      // 문서 게시판의 글도 모은다 (R0030, 2026-12-13). 캘린더 게시판의 일정 글도 모은다 (2026-12-17 기획 v1.8, 글 목록·검색에서 일정을 찾을 수 있게)
+      if (b.slug !== TRASH_BOARD && ['normal', 'docs', 'calendar'].includes(b.type ?? DEFAULT_BOARD_TYPE)) out.push(b.slug);
+      walk(b.slug);
+    }
+  };
+  walk(slug);
+  return out;
+}
+
+// 종합 게시판 아래(3단계까지)의 캘린더 게시판들 [{ slug, name, ... }] — 하나라도 있으면 종합 게시판을 달력으로 보인다 (2026-12-17 사용자 요청, 기획 v1.8)
+// BOARDS에는 이 사람이 볼 수 있는 게시판만 있어 못 보는 하위 캘린더는 들어오지 않는다
+export function aggregateCalendars(slug) {
+  const out = [];
+  const walk = (parent) => {
+    for (const b of BOARDS.filter((x) => x.parent === parent)) {
+      if (b.slug !== TRASH_BOARD && b.type === 'calendar') out.push(b);
       walk(b.slug);
     }
   };
@@ -420,7 +434,8 @@ export function validatePost({ board, title, content, contentFormat = 'text' }) 
   const html = String(content ?? '').trim();
   const visible = htmlToText(html).replace(/\s+/g, '');
   const hasMedia = /<(img|iframe|hr)\b|data-type="math/i.test(html);
-  if (!visible && !hasMedia) throw new Error('내용을(를) 입력해 주세요.');
+  // 본문 없이 제목만 있어도 등록된다 (2026-12-18 사용자 요청). DB는 빈 글자를 막으므로 빈 문단을 넣는다
+  if (!visible && !hasMedia) return { ...row, content: '<p></p>', content_format: 'html' };
   if (htmlToText(html).replace(/\n/g, '').length > LIMITS.content) throw new Error(`내용은(는) ${LIMITS.content}자 이하로 입력해 주세요.`);
   if (countImages(html) > LIMITS.images) throw new Error(`사진은 글 하나에 ${LIMITS.images}장까지 넣을 수 있어요.`);
   if (html.length > LIMITS.contentHtml) throw new Error('내용이 너무 길어요. 표나 서식을 조금 줄여 주세요.');
@@ -536,6 +551,10 @@ export function claudeSessionUrl(raw) {
   return /^https:\/\/claude\.ai\/[A-Za-z0-9/_\-.?=&%#]*$/.test(s) && s.length <= 500 ? s : null;
 }
 
+function serverSettingsOf(row) {
+  return { ready: Boolean(row), switchesReady: typeof row?.prod_boards === 'boolean', prod_login: row?.prod_login !== false, prod_boards: row?.prod_boards !== false, prod_arcade: row?.prod_arcade !== false, updatedAt: row?.updated_at ?? null };
+}
+
 export function createApi(client, { now = () => new Date() } = {}) {
   // 링크 미리 보기: 서버 함수 link-preview가 사이트를 읽고 DB(R0029)에 기억한다 (기획 1-6, 사용자 결정 2026-12-13)
   if (typeof client?.functions?.invoke === 'function') {
@@ -576,6 +595,9 @@ export function createApi(client, { now = () => new Date() } = {}) {
   // 문서 삭제 요청 함수(DB 변경 R0013, docs/13.doc-delete/tdba-request.md)가 있는지. undefined = 아직 모름, false면 다시 묻지 않는다
   // 없으면(적용 전) 문서 게시판의 🗑 삭제 요청 단추·삭제 예정 표시를 그리지 않는다 (안내 없이, 기존 화면 그대로)
   let hasDocDelete;
+  let hasDocMove; // 문서 이동 요청(R0036, 기획서 확인완료)이 있는지
+  let hasHomeImages; // 메인 그림 관리(R0037)가 있는지
+  let hasHomeImageName; // 그림 이름·효과 칸(R0038)이 있는지
   // 게시글-없음·HTML 원문 글·글 숨김(DB 변경 R0025, docs/25.html-post-hide/tdba-request.md)이 적용됐는지 (숨김 칸 hidden_at이 있는지). undefined = 아직 모름
   // 없으면 글쓰기에 HTML·없음을 보이지 않고 숨김 단추도 그리지 않는다
   let hasPostHide;
@@ -835,8 +857,9 @@ export function createApi(client, { now = () => new Date() } = {}) {
       return true;
     },
 
-    async logout() {
-      const { error } = await client.auth.signOut();
+    // hereOnly: 이 사이트에서만 로그아웃 (운영 로그인을 막을 때 개발 서버 로그인까지 풀리지 않게)
+    async logout({ hereOnly = false } = {}) {
+      const { error } = await (hereOnly ? client.auth.signOut({ scope: 'local' }) : client.auth.signOut());
       cachedUser = null;
       if (error) throw translateError(error);
     },
@@ -854,6 +877,16 @@ export function createApi(client, { now = () => new Date() } = {}) {
       }
       // rooms: 채팅형 게시판마다 볼 수 있는 방 수 (R0003 뒤. 그 전에는 없음)
       return { users: s.users, posts: s.posts, comments: s.comments, boards: s.boards ?? {}, rooms: s.rooms ?? {} };
+    },
+
+    // 오늘 새 글 (사이드바 메뉴 숫자, 2026-12-20): since(한국 시간 0시 ISO) 이후 글의 게시판·형식만. 읽기 권한은 서버(RLS)가 거른다
+    // 글 형식 칸(R0009)이 없는 DB면 게시판만 읽는다. 실패하면 빈 목록 (메뉴 숫자만 비고 화면은 그대로)
+    async todayPosts(since) {
+      const run = (cols) => client.from('tboard_posts').select(cols).gte('created_at', since).limit(2000);
+      let res = await run('board, post_type');
+      if (res.error) res = await run('board');
+      if (res.error) return [];
+      return (res.data ?? []).filter((r) => !HIDDEN_BOARDS.has(r.board));
     },
 
     // board: 게시판 slug 또는 'all'
@@ -1480,6 +1513,49 @@ export function createApi(client, { now = () => new Date() } = {}) {
       return unwrap(res).map((r) => ({ ...eventFromRow(r), post: Array.isArray(r.post) ? r.post[0] : r.post }));
     },
 
+    // J-Photo 블로그 글 (R0035): 글 하나의 사진 글 정보 + 사진 칸 + 서명 주소. 사진 글이 아니거나 R0035 전이면 null
+    async getPhotoTrip(postId) {
+      const id = Number(postId);
+      const head = await client.from('tboard_photo_posts')
+        .select('visibility, style, event_name, thoughts, story, story_at, ready').eq('post_id', id).maybeSingle();
+      if (head.error || !head.data) return null;
+      const rows = await client.from('tboard_photo_items')
+        .select('seq, taken_at, lat, lng, loc_kind, place, memo, path').eq('post_id', id).order('seq');
+      const items = rows.error ? [] : rows.data ?? [];
+      return { ...head.data, items };
+    },
+
+    // 사진 글의 사진 서명 주소 → Map(경로 → 주소 또는 null). 글을 볼 수 있는 사람만 서버 정책을 통과한다
+    async photoUrls(paths) {
+      const out = new Map();
+      const list = [...new Set(paths ?? [])].filter(Boolean);
+      if (!list.length) return out;
+      try {
+        const res = await client.storage.from('tboard-photo-trips').createSignedUrls(list, 3600);
+        for (const r of res.error ? [] : res.data ?? []) if (r && !r.error && r.signedUrl) out.set(r.path, r.signedUrl);
+      } catch { /* 자리 표시만 보인다 */ }
+      for (const p of list) if (!out.has(p)) out.set(p, null);
+      return out;
+    },
+
+    // 내 가족 (R0035): 내가 가족으로 정한 회원이 내 "가족" 공개 글을 본다
+    async familyList() {
+      const rows = unwrap(await client.rpc('family_list'));
+      return (rows ?? []).map((r) => ({ id: r.user_id, name: r.name }));
+    },
+    async familyFind(name) {
+      const q = String(name ?? '').trim();
+      if (!q) throw new Error('찾을 닉네임을 입력해 주세요.');
+      const rows = unwrap(await client.rpc('family_find', { p_name: q }));
+      return (rows ?? []).map((r) => ({ id: r.user_id, name: r.name }));
+    },
+    async familyAdd(memberId) {
+      unwrap(await client.rpc('family_add', { p_member: memberId }));
+    },
+    async familyRemove(memberId) {
+      unwrap(await client.rpc('family_remove', { p_member: memberId }));
+    },
+
     // 글 하나의 일정 (없거나 R0032 전이면 null)
     async getEvent(postId) {
       if (!api.calendarReady()) return null;
@@ -1795,6 +1871,114 @@ export function createApi(client, { now = () => new Date() } = {}) {
           id: r.id, path: r.doc_path, requestedBy: r.requested_by_name, requestedAt: r.requested_at, devDeletedAt: r.dev_deleted_at ?? null, note: r.note ?? null,
         })),
       };
+    },
+    // ── 서버 관리 (R0042·R0043, 2026-12-26 사용자 요청): 운영 서버의 로그인·게시판·오락실 켬/끔 ──
+    // → { ready, switchesReady, prod_login, prod_boards, prod_arcade, updatedAt }. 함수가 없으면(R0042 전) ready: false, 게시판·오락실 값이 없으면(R0043 전) switchesReady: false.
+    // 없는 값은 켬으로 본다. 그 밖의 오류는 던진다
+    async serverSettings() {
+      const { data, error } = await client.rpc('server_settings');
+      if (error?.code === 'PGRST202' || error?.code === '42883') return serverSettingsOf(null);
+      if (error) throw translateError(error);
+      return serverSettingsOf(data ?? {});
+    },
+    // name: 'prod_login' | 'prod_boards' | 'prod_arcade'
+    async adminSetServerSwitch(name, open) {
+      return serverSettingsOf(unwrap(await (name === 'prod_login'
+        ? client.rpc('admin_set_prod_login', { p_open: Boolean(open) })
+        : client.rpc('admin_set_server_switch', { p_name: name, p_open: Boolean(open) }))));
+    },
+    // ── 메인 그림 관리 (R0037, 2026-12-20 사용자 요청): 저장소 tboard-home-images + 표 tboard_home_images ──
+    homeImagesReady() { return hasHomeImages === true; },
+    homeImageUrl(path) { return client.storage.from('tboard-home-images').getPublicUrl(path).data.publicUrl; },
+    homeImageNameReady() { return hasHomeImageName === true; },
+    // 지금 첫 화면에 쓰는 그림 → { id, url, mime, name, effect } 또는 null(기본 그림). 표가 없으면(R0037 전) null
+    // 이름·효과 칸(R0038)이 없으면 그 칸 없이 다시 읽는다
+    async currentHomeImage() {
+      const read = (cols) => client.from('tboard_home_images').select(cols).eq('is_current', true).limit(1);
+      let res = hasHomeImageName === false ? { error: true } : await read('id, path, mime, name, effect');
+      if (!res.error) hasHomeImageName = true;
+      else if (hasHomeImageName !== true) { res = await read('id, path, mime'); if (!res.error) hasHomeImageName = false; }
+      if (res.error) { if (hasHomeImages === undefined) hasHomeImages = false; return null; }
+      hasHomeImages = true;
+      const row = (res.data ?? [])[0];
+      return row ? { id: row.id, url: api.homeImageUrl(row.path), mime: row.mime, name: row.name ?? '', effect: row.effect ?? 'none' } : null;
+    },
+    // 관리자 목록 → { ready, nameReady, items: [{ id, url, mime, width, height, bytes, current, createdAt, createdBy, name, effect }] }
+    async adminHomeImages() {
+      const base = 'id, path, mime, width, height, bytes, is_current, created_at, created_by_name';
+      const read = (cols) => client.from('tboard_home_images').select(cols).order('id', { ascending: false });
+      let res = hasHomeImageName === false ? { error: true } : await read(`${base}, name, effect`);
+      if (!res.error) hasHomeImageName = true;
+      else if (hasHomeImageName !== true) { res = await read(base); if (!res.error) hasHomeImageName = false; }
+      if (res.error) { hasHomeImages = false; return { ready: false, nameReady: false, items: [] }; }
+      hasHomeImages = true;
+      return { ready: true, nameReady: hasHomeImageName === true, items: (res.data ?? []).map((r) => ({ id: r.id, path: r.path, url: api.homeImageUrl(r.path), mime: r.mime, width: r.width, height: r.height, bytes: r.bytes, current: r.is_current, createdAt: r.created_at, createdBy: r.created_by_name, name: r.name ?? '', effect: r.effect ?? 'none' })) };
+    },
+    // 그림 올리기 + 등록: blob은 화면이 준비한 JPEG(줄인 사진) 또는 GIF 원본 → 새 번호
+    async adminUploadHomeImage(blob, { mime, width = null, height = null } = {}) {
+      if (!blob || !blob.size) throw new Error('올릴 그림이 없어요.');
+      if (!['image/jpeg', 'image/gif'].includes(mime)) throw new Error('JPEG·GIF만 올릴 수 있어요.');
+      if (blob.size > 10 * 1024 * 1024) throw new Error('그림이 너무 커요. 10MB까지 올릴 수 있어요.');
+      const random = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+      const path = `h/${random}.${mime === 'image/gif' ? 'gif' : 'jpg'}`;
+      const body = blob.type === mime ? blob : new Blob([blob], { type: mime });
+      const bucket = client.storage.from('tboard-home-images');
+      const up = await bucket.upload(path, body, { contentType: mime, cacheControl: '31536000', upsert: false });
+      if (up.error) throw translateError(up.error);
+      try {
+        return await adminRpc('admin_add_home_image', { p_path: path, p_mime: mime, p_width: width || 0, p_height: height || 0, p_bytes: blob.size });
+      } catch (err) {
+        await bucket.remove([path]).catch(() => {}); // 등록에 실패하면 올린 파일도 지운다
+        throw err;
+      }
+    },
+    async adminSetHomeImage(id) { await adminRpc('admin_set_home_image', { p_id: id ?? null }); },
+    // 이름(30자까지)·첫 화면 효과('none'|'snow') 바꾸기 (R0038)
+    async adminUpdateHomeImage(id, { name = '', effect = 'none' } = {}) {
+      const clean = String(name ?? '').trim();
+      if (clean.length > 30) throw new Error('그림 이름은 30자까지 쓸 수 있어요.');
+      if (!['none', 'snow'].includes(effect)) throw new Error('효과가 올바르지 않아요.');
+      await adminRpc('admin_update_home_image', { p_id: id, p_name: clean, p_effect: effect });
+    },
+    // 그림 바꾸기: DB에 "파일 교체" 함수가 없어 기존 함수로 — 새 그림 올리기 → 이름·효과 옮기기 → 쓰던 그림이면 새 그림을 쓰기 → 옛 그림 지우기.
+    // 중간에 실패하면 옛 그림은 그대로 남는다 (새 번호가 생기는 것만 다름)
+    async adminReplaceHomeImage(oldId, blob, meta, { name = '', effect = 'none', wasCurrent = false, nameReady = false } = {}) {
+      const newId = await api.adminUploadHomeImage(blob, meta);
+      try {
+        if (nameReady) await api.adminUpdateHomeImage(newId, { name, effect });
+        if (wasCurrent) await api.adminSetHomeImage(newId);
+      } catch (err) {
+        await api.adminDeleteHomeImage(newId).catch(() => {}); // 못 옮겼으면 새 그림을 도로 지우고 옛 그림 유지
+        throw err;
+      }
+      await api.adminDeleteHomeImage(oldId);
+      return newId;
+    },
+    async adminDeleteHomeImage(id) {
+      const path = await adminRpc('admin_delete_home_image', { p_id: id });
+      if (path) await client.storage.from('tboard-home-images').remove([path]).catch(() => {});
+    },
+
+    // ── 문서 이동 요청 (R0036, 2026-12-20 기획서 "확인완료"): 관리자만, 실제 이동은 TBoard 작업자가 "기획서 정리해줘"로 ──
+    // 대기 목록 → { ready, items: [{ path, to, requestedBy, devMovedAt }] }. 관리자가 아니거나 R0036 전이면 ready: false (단추 없음)
+    async docMoveRequests() {
+      const off = { ready: false, items: [] };
+      if (hasDocMove === false) return off;
+      const user = await api.currentUser();
+      if (!user?.isAdmin) return off;
+      let res;
+      try { res = await client.rpc('admin_list_doc_move_requests'); } catch { return off; }
+      if (missingFunction(res.error)) { hasDocMove = false; return off; }
+      if (res.error) return off;
+      hasDocMove = true;
+      return { ready: true, items: (res.data ?? []).map((r) => ({ id: r.id, path: r.doc_path, to: r.to_dir, requestedBy: r.requested_by_name, requestedAt: r.requested_at, devMovedAt: r.dev_moved_at ?? null })) };
+    },
+    async requestDocMove(docPath, toDir) {
+      const data = await adminRpc('admin_request_doc_move', { p_path: cleanDocDeletePath(docPath), p_to: cleanDocDeletePath(String(toDir ?? '').replace(/\/+$/, '')) });
+      return { id: data?.id ?? null, created: Boolean(data?.created) };
+    },
+    async cancelDocMove(docPath) {
+      return Boolean(await adminRpc('admin_cancel_doc_move', { p_path: cleanDocDeletePath(docPath) }));
     },
     // 삭제 요청 추가 (이미 대기 중이면 그대로) → { id, path, created }
     async requestDocDelete(docPath) {

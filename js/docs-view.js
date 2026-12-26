@@ -20,6 +20,7 @@ import {
   docSiteHref, isSafeSegment, listDocs, markdownToHtml, readDocText, docsRawPrefix, docExt,
   cachedDocDates, docDeletePath, docDeleteIndex, docDatesNote, fetchDocDates, formatDocDate, formatDocDateFull, sortDocs,
 } from './docs-board.js';
+import { arrangeDocBack, goDocList, opensInSameWindow, rememberDocScroll, replaceDoc } from './doc-back.js';
 
 let sanitizer = null;
 const docsSanitizer = () => (sanitizer ??= createDocsSanitizer(createDOMPurify));
@@ -36,11 +37,14 @@ function errorBox(err, retryId) {
     </div>`;
 }
 
+// HTML 문서를 여는 곳: 설치한 앱(안드로이드)은 같은 창(뒤로 가기 = 목록), 그 밖은 새 창
+const htmlTarget = () => (opensInSameWindow() ? '' : ' target="_blank" rel="noopener noreferrer"');
+
 // 목록의 문서 제목 링크. HTML은 처음부터 원래 주소(사이트 기준 상대 주소)를 새 창으로, 나머지는 게시판 안 보기 화면
 export function docLink(board, path, f) {
   if (f.kind === 'html') {
     try {
-      return `<a class="post-title-link doc-newwin" href="${esc(docSiteHref(path, f.name))}" target="_blank" rel="noopener noreferrer">${esc(docTitle(f.name))}</a>`;
+      return `<a class="post-title-link doc-newwin" href="${esc(docSiteHref(path, f.name))}"${htmlTarget()}>${esc(docTitle(f.name))}</a>`;
     } catch { /* 이름이 안전하지 않으면 보기 화면의 안내로 */ }
   }
   return `<a class="post-title-link" href="${esc(fileHref(board.slug, f.name))}">${esc(docTitle(f.name))}</a>`;
@@ -59,22 +63,34 @@ function docDeleteActions(del, docPath, name) {
       </div>`;
 }
 
+// 관리자 카드 오른쪽: "확인완료" 작은 단추 (R0036, 2026-12-20 사용자 요청) — 누르면 확인완료 게시판 폴더로 옮겨 달라는 요청.
+// 요청이 걸려 있으면 "확인완료 예정" + ↩ 취소. 실제로 옮기는 것은 TBoard 작업자("기획서 정리해줘", docs/36.doc-checked/move-procedure.md)
+function docMoveActions(mv, checked, docPath, name) {
+  if (!checked || !mv?.ready || !docPath) return '';
+  const req = mv.map.get(docPath);
+  if (!req) return `<button class="btn doc-check-btn" type="button" data-move-req="${esc(name)}" title="${esc(checked.name)}(으)로 옮기기" aria-label="${esc(name)} 확인완료 (${esc(checked.name)}로 옮기기)">확인완료</button>`;
+  if (req.devMovedAt) return '<span class="doc-check-mark" title="옮겼어요 (목록을 새로 읽으면 사라져요)">확인완료됨</span>';
+  return `<span class="doc-check-mark" title="${esc(`${req.requestedBy ?? '관리자'}님이 요청함 · 정리할 때 ${checked.name}(으)로 옮겨져요`)}">확인완료 예정</span>
+        <button class="btn doc-check-btn doc-check-cancel" type="button" data-move-cancel="${esc(name)}" aria-label="${esc(name)} 확인완료 취소">↩ 취소</button>`;
+}
+
 // 문서 게시판 그리기 → 그 게시판 주소 (메뉴에서 강조)
 // api: 대기 중인 삭제 요청을 읽고 취소하는 화면의 api (없으면 삭제 표시 없이 그린다)
 // writeHref: 글쓰기 단추 주소(쓸 수 없으면 null), postRow: 글 한 줄 HTML, afterRows: 목록을 그린 뒤 부르는 것(썸네일·주소 글 등)
-export async function renderDocsBoard({ view, board, params, isCurrent, fetchFn = globalThis.fetch, force = false, api = null, writeHref = null, postRow = null, afterRows = null }) {
+// checked: { to: 'Docs/Plan/Checked', name } — 확인완료 게시판이 있으면 파일마다 "확인완료" 단추 (관리자, R0036 뒤)
+export async function renderDocsBoard({ view, board, params, isCurrent, fetchFn = globalThis.fetch, force = false, api = null, writeHref = null, postRow = null, afterRows = null, checked = null }) {
   closeDocFullscreen({ fromRoute: true });
   if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }
   const file = params.get('file');
   if (file) return renderDocFile({ view, board, name: file, isCurrent, fetchFn });
-  const again = (opts = {}) => renderDocsBoard({ view, board, params, isCurrent, fetchFn, api, writeHref, postRow, afterRows, ...opts });
+  const again = (opts = {}) => renderDocsBoard({ view, board, params, isCurrent, fetchFn, api, writeHref, postRow, afterRows, checked, ...opts });
   let path;
   try { path = cleanDocsPath(board.docsPath ?? ''); } catch (err) { path = null; view.innerHTML = `<div class="empty"><p>${esc(err.message)}</p></div>`; return board.slug; }
   const head = (extra = '') => `
     <div class="board-head">
       <h1 class="board-title"><span class="board-icon" aria-hidden="true">📄</span>${esc(board.name)}${extra}</h1>
-      ${writeHref ? `<div class="search"><a class="btn btn-primary list-write" href="${esc(writeHref)}">글쓰기</a></div>` : ''}
-    </div>`;
+    </div>
+    ${writeHref ? `<a class="write-fab list-write" id="write-fab" href="${esc(writeHref)}" aria-label="글쓰기" title="글쓰기">+</a>` : ''}`;
   view.innerHTML = `${head()}<ul class="post-list docs-list" aria-busy="true"><li class="post-empty empty">문서 목록을 불러오는 중…</li></ul>`;
   // 이 게시판의 글 (R0030 뒤에만 있다. 못 읽으면 문서만)
   const postsP = postRow && api?.listPosts
@@ -94,7 +110,7 @@ export async function renderDocsBoard({ view, board, params, isCurrent, fetchFn 
   if (!isCurrent()) return board.slug;
   const seq = ++listSeq;
   const current = () => isCurrent() && seq === listSeq;
-  const state = { dates: cachedDocDates(path, list.files, { created: true }).dates, loading: false, note: '', del: { ready: false, map: new Map() }, delNote: '', busy: false };
+  const state = { dates: cachedDocDates(path, list.files, { created: true }).dates, loading: false, note: '', del: { ready: false, map: new Map() }, mv: { ready: false, map: new Map() }, delNote: '', busy: false };
   const delPath = (name) => { try { return docDeletePath(path, name); } catch { return null; } };
   view.innerHTML = `${head(`<span class="board-total">${posts.length ? `문서 ${list.files.length}개 · 글 ${posts.length}개` : `${list.files.length}개의 문서`}</span>`)}
     ${list.note ? `<p class="docs-note" role="status">${esc(list.note)} <button class="btn btn-small" type="button" id="docs-retry">↻ 다시 시도</button></p>` : ''}
@@ -107,8 +123,9 @@ export async function renderDocsBoard({ view, board, params, isCurrent, fetchFn 
     const docHtml = (f) => {
       const kind = DOC_KINDS[f.kind];
       const date = state.dates[f.name];
-      const actions = docDeleteActions(state.del, delPath(f.name), f.name);
       const pending = state.del.ready && state.del.map.has(delPath(f.name));
+      const moveHtml = pending ? '' : docMoveActions(state.mv, checked, delPath(f.name), f.name);
+      const actions = docDeleteActions(state.del, delPath(f.name), f.name) || (moveHtml ? `<div class="doc-actions">${moveHtml}</div>` : '');
       return `
     <li class="post-card doc-card${actions ? ' has-actions' : ''}${pending ? ' doc-pending-delete' : ''}" data-file="${esc(f.name)}"${date ? ` data-date="${esc(date)}"` : ''}>
       <div class="post-card-body">
@@ -142,8 +159,40 @@ export async function renderDocsBoard({ view, board, params, isCurrent, fetchFn 
     const delNote = view.querySelector('#docs-del-note');
     delNote.hidden = !state.delNote;
     delNote.textContent = state.delNote;
-    ul.querySelectorAll('.doc-del-btn').forEach((b) => { b.disabled = state.busy; });
+    ul.querySelectorAll('.doc-del-btn, .doc-check-btn').forEach((b) => { b.disabled = state.busy; });
   };
+  ul.addEventListener('click', (e) => { if (e.target.closest('.doc-card a.post-title-link')) rememberDocScroll(); });
+  // 관리자: 대기 중인 확인완료(이동) 요청 읽기 (R0036 전이거나 관리자가 아니면 단추 없음)
+  const loadMoves = async () => {
+    if (!checked || !api?.docMoveRequests) return;
+    let res;
+    try { res = await api.docMoveRequests(); } catch { res = { ready: false, items: [] }; }
+    if (!current()) return;
+    state.mv = { ready: Boolean(res?.ready), map: new Map((res?.items ?? []).map((r) => [r.path, r])) };
+    draw();
+  };
+  ul.addEventListener('click', async (e) => {
+    const req = e.target.closest('[data-move-req]');
+    const cancel = e.target.closest('[data-move-cancel]');
+    if ((!req && !cancel) || state.busy || !api) return;
+    e.preventDefault();
+    const name = (req ?? cancel).dataset.moveReq ?? cancel.dataset.moveCancel;
+    const docPath = delPath(name);
+    if (!docPath) return;
+    if (req && !confirm(`「${docTitle(name)}」을(를) ${checked.name}(으)로 옮길까요?\n정리할 때 옮겨져요.`)) return;
+    state.busy = true;
+    state.delNote = '';
+    draw();
+    try {
+      if (req) await api.requestDocMove(docPath, checked.to); else await api.cancelDocMove(docPath);
+    } catch (err) {
+      state.delNote = `⚠ ${req ? '확인완료 요청' : '확인완료 취소'}를 하지 못했어요: ${err?.message ?? err}`;
+    }
+    state.busy = false;
+    if (!current()) return;
+    await loadMoves();
+    draw();
+  });
   // 관리자: 대기 중인 삭제 요청 읽기 (관리자가 아니거나 R0013 전이면 ready: false → 단추 없음, 안내도 없음)
   const loadDeletes = async () => {
     if (!api?.docDeleteRequests) return;
@@ -191,6 +240,7 @@ export async function renderDocsBoard({ view, board, params, isCurrent, fetchFn 
   draw();
   loadDates();
   loadDeletes();
+  loadMoves();
   return board.slug;
 }
 
@@ -199,7 +249,10 @@ async function renderDocFile({ view, board, name, isCurrent, fetchFn }) {
   try { path = cleanDocsPath(board.docsPath ?? ''); } catch (err) { view.innerHTML = `<div class="empty"><p>${esc(err.message)}</p></div>`; return board.slug; }
   // 목록으로 돌아가기: 링크 글자 대신 단추 (사용자 지시로 문서 보기 화면에 링크 모양을 두지 않는다)
   const back = `<button class="btn btn-small doc-back" type="button" id="doc-back">‹ ${esc(board.name)}</button>`;
-  const bindBack = () => view.querySelector('#doc-back')?.addEventListener('click', () => { location.hash = `#/board/${encodeURIComponent(board.slug)}`; });
+  const listHash = `#/board/${encodeURIComponent(board.slug)}`;
+  const bindBack = () => view.querySelector('#doc-back')?.addEventListener('click', () => goDocList(listHash));
+  // 뒤로 가기가 앱을 끄지 않게. 전체 화면이 열려 있으면 그것만 닫는다
+  arrangeDocBack(listHash, () => { if (!docFullscreenOpen()) return false; closeDocFullscreen(); return true; });
   if (!isSafeSegment(name)) {
     view.innerHTML = `<div class="doc-toolbar">${back}</div><div class="empty"><p>파일 이름이 올바르지 않아요.</p></div>`;
     bindBack();
@@ -221,7 +274,7 @@ async function renderDocFile({ view, board, name, isCurrent, fetchFn }) {
         <h1 class="post-title"><span class="doc-kind" aria-hidden="true">${info.icon}</span>${esc(docTitle(name))}</h1>
         <div class="post-meta"><span>${esc(info.label)}</span></div>
       </header>
-      <div class="doc-body" id="doc-body"><a class="btn doc-open-new" id="doc-open-new" href="${esc(href)}" target="_blank" rel="noopener noreferrer">새 창에서 열기</a></div>
+      <div class="doc-body" id="doc-body"><a class="btn doc-open-new" id="doc-open-new" href="${esc(href)}"${htmlTarget()}>${opensInSameWindow() ? '문서 열기' : '새 창에서 열기'}</a></div>
     </article>`;
     bindBack();
     return board.slug;
@@ -246,6 +299,13 @@ async function renderDocFile({ view, board, name, isCurrent, fetchFn }) {
   view.querySelector('#doc-fs-open')?.addEventListener('click', (e) => openDocFullscreen(article, e.currentTarget));
   view.querySelector('#doc-fs-close').addEventListener('click', () => closeDocFullscreen());
   const body = view.querySelector('#doc-body');
+  // 문서 속 다른 문서 링크는 방문 기록을 바꿔치기한다 (뒤로 가기 한 번이면 목록)
+  body.addEventListener('click', (e) => {
+    const a = e.target.closest('.doc-markdown a[href^="#/board/"]');
+    if (!a || !a.getAttribute('href').startsWith(`${listHash}?file=`)) return;
+    e.preventDefault();
+    replaceDoc(a.getAttribute('href'));
+  });
   document.title = `${docTitle(name)} - ${board.name} - J-Board`;
   const fail = (err) => {
     if (!isCurrent()) return;

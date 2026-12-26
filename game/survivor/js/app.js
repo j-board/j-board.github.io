@@ -1,0 +1,169 @@
+// 판타지 서바이벌 혼자 하기 화면: 캐릭터 고르기 → 게임(레벨 업·상자·멈춤) → 결과
+import { World, STEP } from './game.js?v=651f27c';
+import { HEROES, BOSSES, MAX_LEVEL, SLOTS, GAME_SECONDS, CLASS_BONUS_TEXT } from './data.js?v=651f27c';
+import { Renderer } from './render.js?v=651f27c';
+import { STAGE, clock, icon, slots, makeToast, tourText, SAY, heroGrid, heroInfo, pairList, statList, dealtList, Hud, Controls } from './ui.js?v=651f27c';
+import { makePanels, makeSoundButtons } from './panels.js?v=651f27c';
+import { randomLand } from './terrain.js?v=651f27c';
+import * as store from './storage.js?v=651f27c';
+import * as sound from './sound.js?v=651f27c';
+
+const root = document.getElementById('sv');
+root.innerHTML = STAGE;
+const $ = (s) => root.querySelector(s);
+const screen = $('.screen'); const hudEl = $('.hud'); const touch = $('.touch');
+const renderer = new Renderer($('.view'));
+const toast = makeToast($('.toast'));
+const saved = store.load();
+let hero = HEROES[saved.hero] ? saved.hero : 'leon';
+const sounds = makeSoundButtons();
+let world = null; let hud = null; let paused = false; let view = { w: 400, h: 700 };
+const controls = new Controls(touch, { active: () => world?.phase === 'play' && !paused, onTouch: sound.unlock, onDouble: () => world?.useSkill() });
+const panels = makePanels({ screen, toast, controls, renderer });
+
+
+// ───── 처음 화면 ─────
+function showTitle() {
+  world = null; hudEl.hidden = true; touch.hidden = true; root.classList.remove('playing');
+  sound.playMusic('title'); sound.hush(false);
+  drawTitle();
+}
+function drawTitle() {
+  const { best } = store.load(); const b = best[hero];
+  screen.innerHTML = `
+  <div class="menu">
+    <header><a class="round" href="../" aria-label="게임 목록으로">‹</a><h1>판타지 서바이벌</h1><span class="sounds">${sounds.html()}</span></header>
+    <p class="lead">15분 동안 몰려오는 괴물을 버티고 밤의 군주를 쓰러뜨리세요</p>
+    ${heroGrid(hero, best)}
+    ${heroInfo(hero, `<p class="best">${b ? `최고 기록 ${b.win ? '👑 승리 ' : ''}${clock(b.time)} · 레벨 ${b.level} · ${b.kills.toLocaleString()}마리` : '아직 기록이 없어요'}</p>`)}
+    <button class="cta" data-a="start">시작하기</button>
+    <a class="ghost together" href="../play/">👥 친구와 같이 하기 · 겨루기</a>
+    <details><summary>하는 법</summary><ul>
+      <li>화면 아무 곳이나 누른 채 끌면 움직여요 (컴퓨터는 방향키나 WASD)</li>
+      <li><b>더블 클릭</b>(두 번 빠르게 누르기, 컴퓨터는 스페이스도)하면 달리던 방향으로 그 캐릭터의 기술을 써요. 조이스틱 테두리의 초록 게이지가 다 차면 다시 쓸 수 있어요 (30초)</li>
+      <li>공격은 저절로 나가요. 보석을 주워 레벨을 올리고 무기나 아이템을 하나 고르세요</li>
+      <li>무기는 전사·도적·마법사 계열이 있어요. 내 직업과 같은 계열이면 더 세요 (${CLASS_BONUS_TEXT})</li>
+      <li>무기 ${SLOTS}개, 아이템 ${SLOTS}개까지 들 수 있어요</li>
+      <li>무기를 레벨 ${MAX_LEVEL}까지 키우고 짝이 되는 아이템을 들고 상자를 열면 무기가 진화해요</li>
+      <li>레벨이 오를수록 괴물도 많아져요. ${BOSSES.map((x) => x.at / 60).join('·')}분에 보스가 나와요</li>
+      <li>지역은 판마다 무작위예요. 중간에 열리는 <b>특별 스테이지</b>를 깨면 다음 지역으로 넘어가요. 하늘색 화살표가 목표를 가리켜요</li>
+      <li>보스가 기술을 쓰기 전에 바닥에 표시가 차올라요. <b>노랑은 약, 주황은 중, 빨강은 강, 분홍 💀은 한 방에 쓰러져요</b>. 뒤로 갈수록 넓고 빨라져요. 더블 클릭 기술로 피하세요. 다 차기 전에 벗어나세요</li></ul>
+      <h2>무기와 짝 아이템</h2>${pairList()}
+    </details>
+    <p class="credit">그림: Dungeon Crawl Stone Soup 타일 (CC0) · 이펙트 일부: pixelfx (MIT)</p>
+  </div>`;
+}
+
+// ───── 게임 ─────
+function start() {
+  sound.setHeat(0); sound.playMusic('battle');
+  store.save({ hero });
+  renderer.reset();
+  world = new World(hero, { view, map: randomLand('tour') });
+  paused = false; panels.close();
+  hudEl.hidden = false; touch.hidden = false; root.classList.add('playing');
+  hud = new Hud(hudEl);
+  if (history.state?.play !== true) history.pushState({ play: true }, '');
+  toast('몬스터가 몰려옵니다!');
+}
+
+function drawHud() {
+  const w = world; const boss = w.enemies.find((e) => e.boss && !e.dead);
+  sound.setHeat(Math.min(1, w.t / 420)); sound.playMusic(boss ? 'boss' : 'battle');
+  hud.draw({ xp: w.xp / w.xpNeed, level: w.level, t: w.t, kills: w.kills, boss: boss && { kind: boss.kind, ratio: boss.hp / boss.maxHp }, build: w, zone: tourText(w) }); controls.gauge(w.p.cool);
+}
+
+const showChoice = () => panels.choice(world.p, world.level - world.pendingLevels + 1);
+
+function pause() {
+  if (!world || paused || world.phase !== 'play') return;
+  paused = true;
+  panels.open(`<h2>잠깐 멈춤</h2><div class="mine">${slots(world, 28, true)}</div>${statList(world.p.hp, world.stats)}
+    <button class="cta" data-a="resume">이어서 하기</button>
+    <div class="row">${sounds.html()}<button class="ghost" data-a="quit">그만하기</button></div>`);
+}
+function resume() { paused = false; panels.close(); }
+
+function showResult() {
+  const w = world; const win = w.phase === 'win';
+  sound.playMusic(null);
+  const { record, ok } = store.finish(hero, { time: Math.floor(w.t), kills: w.kills, level: w.level, win });
+  panels.open(`<h2 class="${win ? 'win' : 'lose'}">${win ? '아침이 밝았어요!' : '쓰러졌어요'}</h2>
+    <p class="sub">${win ? '밤의 군주를 쓰러뜨렸어요' : w.t >= GAME_SECONDS ? '밤의 군주까지 만났어요. 조금만 더!' : '다음에는 더 오래 버틸 수 있어요'}${record ? ' · <b>새 최고 기록!</b>' : ''}</p>
+    <div class="score"><div>${icon(`${hero}0`, 64)}</div><dl><div><dt>버틴 시간</dt><dd>${clock(w.t)}</dd></div><div><dt>레벨</dt><dd>${w.level}</dd></div><div><dt>쓰러뜨린 몬스터</dt><dd>${w.kills.toLocaleString()}</dd></div></dl></div>
+    ${dealtList(w.weapons)}
+    <button class="cta" data-a="start">다시 하기</button><button class="ghost" data-a="title">캐릭터 고르기</button>`);
+  if (!ok) toast('기록을 저장하지 못했어요');
+}
+
+const tap = (e) => panels.settled(e?.detail === 0 ? 120 : 350); // 키보드는 조금 빨리
+screen.addEventListener('click', act); hudEl.addEventListener('click', act);
+function act(ev) {
+  const b = ev.target.closest('button'); if (!b) return;
+  sound.unlock(); // 휴대폰은 누른 다음부터 소리를 낼 수 있다
+  if (sounds.click(b)) return;
+  if (b.dataset.hero) { hero = b.dataset.hero; const y = scrollY; drawTitle(); scrollTo(0, y); $(`[data-hero="${hero}"]`).focus({ preventScroll: true }); return; }
+  if (b.dataset.pick !== undefined) { if (tap(ev)) pick(Number(b.dataset.pick)); return; }
+  switch (b.dataset.a) {
+    case 'start': if (!world || tap(ev)) start(); break;
+    case 'pause': pause(); break;
+    case 'resume': resume(); break;
+    case 'quit': case 'title': leave(); break;
+    case 'reroll': if (tap(ev) && world.reroll()) showChoice(); break;
+    case 'close-chest': if (tap(ev)) { world.closeChest(); showChoice(); } break;
+    default:
+  }
+}
+function pick(i) { if (world?.phase === 'levelup' && world.choose(i)) showChoice(); }
+
+// 뒤로 가기: 게임 중이면 멈춤 창, 끝났으면 캐릭터 고르기
+function leave() { if (history.state?.play) { leaving = true; history.back(); } else showTitle(); }
+let leaving = false;
+addEventListener('popstate', () => {
+  if (leaving || !world || world.phase === 'over' || world.phase === 'win') { leaving = false; showTitle(); return; }
+  history.pushState({ play: true }, '');
+  pause();
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+
+addEventListener('keydown', (e) => {
+  if (!world || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (/^(Digit|Numpad)[1-4]$/.test(e.code) && world.phase === 'levelup') { if (tap({ detail: 0 })) pick(Number(e.code.slice(-1)) - 1); }
+  else if (e.code === 'Escape' || e.code === 'KeyP') { if (paused) resume(); else pause(); }
+  else if ((e.code === 'Enter' || e.code === 'Space') && world.phase === 'chest') { e.preventDefault(); if (tap({ detail: 0 })) { world.closeChest(); showChoice(); } }
+});
+
+// ───── 돌리기 ─────
+function resize() { view = renderer.resize(innerWidth, innerHeight); if (world) world.view = view; }
+addEventListener('resize', resize);
+let before = 0; let rest = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.1, (now - before) / 1000); before = now;
+  if (!world) return;
+  const live = world.phase === 'play' && !paused;
+  if (live) {
+    rest = Math.min(rest + dt, STEP * 4); // 느린 기기에서는 건너뛰지 않고 느려진다
+    while (rest >= STEP && world.phase === 'play') { world.update(controls.read()); rest -= STEP; }
+    const events = world.events; world.events = [];
+    renderer.take(events);
+    for (const e of events) {
+      sound.playEvent(e);
+      if (SAY[e.type]) toast(...SAY[e.type](e));
+    }
+    drawHud();
+    if (world.phase === 'levelup' || world.phase === 'chest') showChoice();
+    else if (world.phase === 'over' || world.phase === 'win') showResult();
+  }
+  panels.tick();
+  renderer.draw(world, live ? dt : 0, live || world.phase === 'chest' ? dt : 0);
+}
+
+resize();
+if (history.state?.play) history.replaceState(null, ''); // 게임 중 새로고침
+showTitle();
+renderer.load().then(() => requestAnimationFrame((t) => { before = t; frame(t); }), () => {
+  screen.innerHTML = '<div class="menu"><p class="lead">그림을 불러오지 못했어요. 연결을 확인하고 새로고침해 주세요</p></div>';
+});
+// 화면 시험용 (?local)
+if (new URLSearchParams(location.search).has('local')) window.__survivor = { get world() { return world; }, renderer, sound };

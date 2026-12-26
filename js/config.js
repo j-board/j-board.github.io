@@ -13,3 +13,24 @@ export const SUPABASE_KEY = 'sb_publishable_GSOK-65ySg4CLnEKQeIstQ_Eh0pviMT';
 export const DOCS_SOURCE = { owner: 'jjuper001', repo: 'TBoard', branch: 'main', base: 'Docs' };
 // 문서 게시판 목록 아래에 붙는 채팅방 번호 ("Claude Chat", 사용자 지시 2026-12-05)
 export const DOCS_CHAT_ID = 33;
+
+// J-Photo 블로그 글의 이동 경로 지도 (네이버 지도 JavaScript API). 사용자가 발급한 공개 Client ID를 넣는다
+// (네이버 클라우드 콘솔에서 "Web 서비스 URL"에 J-Board 주소 등록). 비어 있으면 지도 칸은 숨긴다
+export const NAVER_MAP_CLIENT_ID = 'qxwuverpeo';
+
+// 운영 서버 주소. 이 주소에서 열렸을 때만 "운영 서버 로그인" 설정(관리자 → 서버 관리, R0042)을 따른다
+export const PROD_HOST = 'j-board.github.io';
+
+// TSummon(소환수 게임, 작업자·저장소 이름 TGame_Summon) 주소: 사용자만 열 수 있는 비공개 페이지라 관리자 메뉴에만 새 창 링크로 보인다. 주소는 여기만 고치고, 비우면 메뉴가 숨는다 (2026-12-25 사용자 요청)
+export const TSUMMON_URL = 'https://claude.ai/artifact/6o7B6fxvzYHM5Wpj7WMs75';
+
+// 연구실 메뉴의 휴대폰 게임 앱 (2026-12-26 사용자 결정 "비공개 다운로드로 넣기"): 비공개 GitHub 저장소 안의 설치 파일(release/<저장소>.apk, 새 버전도 같은 이름으로 덮어씀). GitHub에 로그인한 사용자만 받을 수 있고, 관리자 메뉴에만 새 창 링크로 보인다
+// 메뉴 이름 = 작업자·저장소 이름 (2026-12-26 사용자 요청). 메뉴에 보일 순서대로. 여기만 고치면 되고, 비우면 메뉴에서 사라진다
+// GitHub는 로그인하지 않은 브라우저에 비공개 파일을 404로만 보여 준다(휴대폰에서 신고 2026-12-26) → 로그인 화면을 거쳐 파일로 보낸다. 이미 로그인했으면 바로 받는다
+const gameApk = (repo) => `https://github.com/login?return_to=${encodeURIComponent(`/jjuper001/${repo}/raw/main/release/${repo}.apk`)}`;
+export const LAB_GAMES = [
+  { name: 'TGame_FPS', url: gameApk('TGame_FPS') },
+  { name: 'TGame_Race', url: gameApk('TGame_Race') },
+  { name: 'TGame_Rhythm', url: gameApk('TGame_Rhythm') },
+  { name: 'TGame_MMORPG', url: gameApk('TGame_MMORPG') },
+];

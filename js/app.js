@@ -3,11 +3,12 @@ import {
   createApi, BOARDS, LIMITS, titleFromFirstLine, NOTICE_BOARD, ARCADE_BOARD, boardName, isChatBoard, chatBoards,
   writableBoards, arcadeRoomName, arcadeRoomHref, hasArcadeBoard, TRASH_BOARD, hasTrashBoard, postBoards,
   DEFAULT_POST_TYPE, postTypeInfo, writablePostTypes, defaultPostType, POST_SUB_TYPES, PAGE_MAX, CHAT_BOARD, isCollectionBoard, collectionsOn, arcadeTitle,
-  POST_SORTS, DEFAULT_POST_SORT, LIST_STYLES, DEFAULT_LIST_STYLE, FEED_PAGE_SIZE, BOARD_TYPES, DEFAULT_BOARD_TYPE, FIXED_NORMAL_BOARDS, boardTypeInfo, boardTypeOf, aggregateBoards, aggregateDocsBoards, mergeAggregatePage,
+  POST_SORTS, DEFAULT_POST_SORT, LIST_STYLES, DEFAULT_LIST_STYLE, FEED_PAGE_SIZE, BOARD_TYPES, DEFAULT_BOARD_TYPE, FIXED_NORMAL_BOARDS, boardTypeInfo, boardTypeOf, aggregateBoards, aggregateCalendars, aggregateDocsBoards, mergeAggregatePage,
 } from './api.js';
 import { renderDocsBoard, openDocsPicker, closeDocFullscreen, docLink } from './docs-view.js';
+import { takeDocScroll } from './doc-back.js';
 import { docsFullPath, cleanDocsPath, listDocs, cachedDocDates, fetchDocDates, DOC_KINDS, docExt, docTitle } from './docs-board.js';
-import { SUPABASE_URL, SUPABASE_KEY, DOCS_CHAT_ID } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, DOCS_CHAT_ID, NAVER_MAP_CLIENT_ID, TSUMMON_URL, LAB_GAMES, PROD_HOST } from './config.js';
 import { renderRich } from './rich-view.js';
 import { roomState } from './chat-rich.js';
 import { liveStatusHtml, mountChatPanel, roomBadge, watchRooms } from './chat-panel.js';
@@ -21,11 +22,17 @@ import { buildCarousel, youtubeBlock, feedPieces } from './media-carousel.js';
 import { loadPreview, fillPreview } from './link-preview.js';
 import { addInlineLinkCards, inlineLinkTargets } from './inline-links.js';
 import { renderCalendar, calHref } from './calendar-view.js';
+import { photoTripHtml, mountRouteMap } from './photo-trip.js';
+import { writableTargets, defaultTarget, rememberTarget } from './calendar-multi.js';
+import { placeMapHtml, mountPlaceMap } from './place-map.js';
 import { mountEventBox, ruleChanged, askScope, undoBar, eventCardHtml } from './calendar-form.js';
-import { validateEvent, planEdit, planDelete, scopeChoices, spanDays } from './calendar-model.js';
-import { isOccurrence, addDays, parseDate, WEEKDAY_NAMES, weekdayOf } from './rrule.js';
+import { validateEvent, planEdit, planDelete, scopeChoices, spanDays, expandEvents, eventsOnDay } from './calendar-model.js';
+import { isOccurrence, addDays, parseDate, WEEKDAY_NAMES, weekdayOf, kstToday, kstIso } from './rrule.js';
 import { startPush, mountPushSettings, mountInstall, disablePush } from './push.js';
-import { bellHtml, bindBell, boardAlertButtonHtml, bindBoardAlert } from './notify-ui.js';
+import { bellHtml, bindBell } from './notify-ui.js';
+import { startHomeWidget } from './home-widget.js';
+import { setHomeSnow, refreshHomeSnow } from './home-snow.js';
+import { initSidebar, closeDrawer, updateGlassInk, todayCount, todayFromPosts, LINE_ICONS, animateSub } from './sidebar.js';
 
 const view = document.getElementById('view');
 // 하단 문구: 번호는 js/version.js 한 곳에서만 관리한다
@@ -177,28 +184,81 @@ function memberLoginHref(next = location.hash || '#/') {
 const MEMBER_ONLY_ROOM = '채팅방 만들기는 회원만 할 수 있어요. 회원으로 로그인해 주세요.';
 const memberOnlyNote = (text, id = '') => `<a class="comment-login member-only"${id ? ` id="${id}"` : ''} href="${memberLoginHref()}">${esc(text)} ›</a>`;
 
+// ── 운영 서버의 로그인·게시판·오락실 끄기 (R0042·R0043, 관리자 → 서버 관리) ──
+// 운영 주소에서 열렸을 때만 설정을 읽는다(1분 기억). 화면에서만 막는 것이다(DB와 회원은 개발 서버와 같다)
+// - 로그인 끔: 첫 화면 그림과 안내만 남는다(회원·비회원 입장, 게시판, 오락실, 관리자 화면 모두 막음). 들어와 있던 사람은 이 사이트에서만 나가게 한다 (2026-12-26 사용자 결정 "모두 막히게 바꾸기")
+// - 게시판 끔: 오락실을 뺀 게시판·글·채팅방·검색·글쓰기 대신 안내, 메뉴에서도 뺌 / 오락실 끔: 오락실 게시판·오락실 글만. 둘 다 관리자도 같다(관리자 화면은 열림)
+// 설정을 못 읽으면 이 기기가 마지막으로 읽은 값, 그것도 없으면 모두 켬
+const isProdSite = () => location.hostname === PROD_HOST || window.__tttProdSite === true; // __tttProdSite: 화면 시험 전용
+const PROD_SETTINGS_KEY = 'jb-prod-settings';
+const SITE_CLOSED_TEXT = '지금은 이 사이트를 쓸 수 없어요.';
+const BOARDS_CLOSED_TEXT = '지금은 이 사이트에서 게시판을 볼 수 없어요.';
+const ARCADE_CLOSED_TEXT = '지금은 이 사이트에서 오락실을 열 수 없어요.';
+let loginClosed = false;
+let boardsClosed = false;
+let arcadeClosed = false;
+let prodCheckedAt = 0;
+async function checkProdSettings(force = false) {
+  if (!isProdSite() || (!force && Date.now() - prodCheckedAt < 60_000)) return;
+  prodCheckedAt = Date.now();
+  let set = {};
+  try {
+    const slow = new Promise((_, reject) => { setTimeout(() => reject(new Error('timeout')), 4000); });
+    set = await Promise.race([api.serverSettings(), slow]);
+    try { localStorage.setItem(PROD_SETTINGS_KEY, JSON.stringify(set)); } catch { /* 무시 */ }
+  } catch {
+    try { set = JSON.parse(localStorage.getItem(PROD_SETTINGS_KEY)) ?? {}; } catch { /* 무시 */ }
+  }
+  loginClosed = set.prod_login === false;
+  boardsClosed = loginClosed || set.prod_boards === false;
+  arcadeClosed = loginClosed || set.prod_arcade === false;
+  document.body.toggleAttribute('data-boards-closed', boardsClosed);
+  // 첫 화면은 본문이 없어 그림 위에 안내를 따로 띄운다
+  document.getElementById('site-closed')?.remove();
+  if (loginClosed) document.body.insertAdjacentHTML('beforeend', `<p id="site-closed" role="status">${SITE_CLOSED_TEXT}</p>`);
+}
+const isArcadePost = (post) => post.board === ARCADE_BOARD || post.post_type === 'arcade';
+const closedHtml = (text) => `<div class="empty" id="server-closed"><p>${text}</p><a class="btn" href="#/">첫 화면으로</a></div>`;
+// 지금 주소가 끈 화면이면 안내 글, 아니면 ''. 글(#/post/N)은 오락실 글인지 읽어 봐야 알아서 renderPost가 본다
+function closedText(name, arg, params) {
+  if (loginClosed) return name === 'board' && arg === undefined && !params.get('q') && !params.get('page') ? '' : SITE_CLOSED_TEXT;
+  if ((name === 'board' && arg === ARCADE_BOARD) || (name === 'write' && params.get('board') === ARCADE_BOARD)) return arcadeClosed ? ARCADE_CLOSED_TEXT : '';
+  const boardScreen = ['write', 'edit', 'room', 'chat'].includes(name) || (name === 'board' && (arg !== undefined || params.get('q') || params.get('page')));
+  return boardsClosed && boardScreen ? BOARDS_CLOSED_TEXT : '';
+}
+async function leaveIfLoginClosed() {
+  if (!loginClosed) return;
+  if (guestName()) setGuestName(''); // 비회원도 나가게 한다 (정해 둔 이름은 기기에 남는다)
+  if (!(await api.currentUser().catch(() => null))) return;
+  if (api.calendarReady()) await disablePush(api).catch(() => {});
+  await api.logout({ hereOnly: true }).catch(() => {});
+  toast(SITE_CLOSED_TEXT);
+}
+
 // ── 상단 회원 메뉴 / 사이드바 ───────────────────────────
 function renderAuthNav(user) {
+  // 유리 사이드바(2026-12-20): 이름은 맨 위 프로필(#side-me), 알림·관리자 화면·로그아웃은 사이드바 아래(#auth-nav)
   const nav = document.getElementById('auth-nav');
+  const me = document.getElementById('side-me');
   const { name } = parseRoute();
   const here = name === 'login' || name === 'signup' ? '#/' : location.hash || '#/';
   const guest = user ? '' : guestName();
   currentIsAdmin = Boolean(user?.isAdmin);
+  const row = (tag, attrs, icon, label) => `<${tag} class="side-row"${attrs}><span class="mi-icon">${icon}</span><span class="mi-name">${label}</span></${tag}>`;
   if (user) {
-    // 관리자 표시(⚙️ 관리자)를 누르면 관리자 화면으로 간다 (2026-12-03 사용자 지시: 왼쪽 관리자 메뉴 대신)
-    const adminLink = user.isAdmin
-      ? `<a class="tag-admin admin-link${name === 'admin' ? ' active' : ''}" id="admin-link" href="#/admin" title="관리자 화면으로"${name === 'admin' ? ' aria-current="page"' : ''}><span aria-hidden="true">⚙️</span>관리자</a>`
-      : '';
     // 이름을 누르면 회원 정보(#/account) 화면으로 간다 (2026-12-16 사용자 요청)
-    nav.innerHTML = `<span class="user-name"><a class="me-link${name === 'account' ? ' active' : ''}" id="me-link" href="#/account" title="회원 정보 보기"${name === 'account' ? ' aria-current="page"' : ''}>${esc(user.name)}님</a>${api.calendarReady() ? bellHtml() : ''}${adminLink}</span><span class="sep">|</span>
-       <button type="button" id="btn-logout">로그아웃</button>`;
+    me.innerHTML = `<a class="me-link${name === 'account' ? ' active' : ''}" id="me-link" href="#/account" title="회원 정보 보기"${name === 'account' ? ' aria-current="page"' : ''}>${esc(user.name)}님 <small>· 회원 정보</small></a>`;
+    // 사이드바 아래 "관리자 화면" 줄은 없앴다 (2026-12-20 사용자 요청). 관리자 화면은 "관리자" 묶음 아래 회원 관리·게시판 관리로
+    nav.innerHTML = `${api.calendarReady() ? bellHtml() : ''}${row('button', ' type="button" id="btn-logout"', LINE_ICONS.logout, '로그아웃')}`;
+  } else if (loginClosed) {
+    me.innerHTML = '';
+    nav.innerHTML = '';
   } else if (guest) {
-    nav.innerHTML = `<span class="user-name">${guestMark(true)}${esc(guest)}님</span><span class="sep">|</span>
-       <a href="${loginHref(here)}">로그인</a><span class="sep">|</span>
-       <button type="button" id="btn-guest-exit">나가기</button>`;
+    me.innerHTML = `<span class="user-name">${guestMark(true)}${esc(guest)}님</span>`;
+    nav.innerHTML = `${row('a', ` href="${loginHref(here)}"`, LINE_ICONS.login, '로그인')}${row('button', ' type="button" id="btn-guest-exit"', LINE_ICONS.logout, '나가기')}`;
   } else {
-    nav.innerHTML = `<a href="${loginHref(here)}">로그인</a><span class="sep">|</span>
-       <a href="#/signup?next=${encodeURIComponent(here)}">회원가입</a>`;
+    me.innerHTML = `<span class="side-auth"><a class="side-auth-btn" href="${loginHref(here)}">로그인</a><a class="side-auth-btn" href="#/signup?next=${encodeURIComponent(here)}">회원가입</a></span>`;
+    nav.innerHTML = row('a', ` href="${loginHref(here)}"`, LINE_ICONS.login, '로그인');
   }
   nav.querySelector('#btn-logout')?.addEventListener('click', async (e) => {
     try {
@@ -211,6 +271,7 @@ function renderAuthNav(user) {
     render();
   });
   if (user && api.calendarReady()) bindBell(api);
+  else document.body.classList.remove('has-unread'); // 로그아웃하면 ☰ 단추의 🔔 표시도 없앤다
   nav.querySelector('#btn-guest-exit')?.addEventListener('click', () => {
     api.leaveGuest(guestToken()); // 이름을 바로 놓아줌: 다른 브라우저에서 같은 이름으로 바로 들어올 수 있다 (R0024)
     setGuestName(''); // 고정 이름(ttt-guest-nick)은 남겨 둔다
@@ -238,54 +299,67 @@ const TRASH_ICON = '<span class="board-icon" aria-hidden="true">🗑</span>';
 // 일반 게시판 표시 (왼쪽 메뉴, 2026-12-13 사용자 요청). 관리자 화면의 일반 게시판 아이콘과 같다
 const NORMAL_ICON = '<span class="board-icon" aria-hidden="true">📝</span>';
 
-// 메뉴 트리에서 접어 둔 게시판(하위를 숨긴 상위 게시판)의 주소들. 이 기기에 기억한다
-const MENU_CLOSED_KEY = 'ttt-menu-closed';
-function closedMenus() {
+// 메뉴 트리에서 펼쳐 둔 게시판(하위를 보이는 상위 게시판)의 주소들. 이 기기에 기억한다
+// 유리 사이드바(2026-12-20, 결정 ⑨): 묶음(하위가 있는 게시판)은 처음에 접혀 있고 펼친 것을 기억한다 (예전에는 접은 것을 기억 'ttt-menu-closed')
+const MENU_OPEN_KEY = 'ttt-menu-open';
+function openMenus() {
   try {
-    const list = JSON.parse(localStorage.getItem(MENU_CLOSED_KEY) || '[]');
+    const list = JSON.parse(localStorage.getItem(MENU_OPEN_KEY) || '[]');
     return new Set(Array.isArray(list) ? list.map(String) : []);
   } catch { return new Set(); }
 }
-function saveClosedMenus(set) {
-  try { localStorage.setItem(MENU_CLOSED_KEY, JSON.stringify([...set])); } catch { /* 무시 */ }
+function saveOpenMenus(set) {
+  try { localStorage.setItem(MENU_OPEN_KEY, JSON.stringify([...set])); } catch { /* 무시 */ }
 }
 let menuStats = null; // 메뉴를 마지막으로 그릴 때 쓴 값 (접기·펴기 단추를 누르면 같은 값으로 다시 그린다)
 let menuActive = null;
 
-// 휴대폰(메뉴가 옆으로 미는 한 줄, 760px 이하): 하위 게시판은 메뉴 줄 안에 펼치지 않고, 상위를 누르면 그 상위 밑에
-// 떠 있는 작은 창(#menu-pop)으로 내려온다 → 메뉴 줄 높이는 그대로 (2026-12-12 사용자 요청, 작업 로그 76장. 73장의 줄 안 펼침·접기 단추를 바꿈).
-// 창이 열린 상위를 한 번 더 누르면 상위 게시판으로 들어간다. 하위 게시판에 들어가 있으면 상위 자리에 "📁 + 지금 게시판"을 보이고,
-// 그것을 누르면 창이 다시 열린다 (창 맨 위에 상위 게시판 링크)
-const PHONE_MENU = '(max-width: 760px)';
-const isPhoneMenu = () => typeof matchMedia === 'function' && matchMedia(PHONE_MENU).matches;
-let phonePop = null; // 창이 열린 최상위 게시판 주소
-let phonePopHtml = new Map(); // 최상위 게시판 주소 → 창 안 목록 HTML (메뉴를 그릴 때 만든다)
-
-function closeMenuPop() {
-  const pop = document.getElementById('menu-pop');
-  if (pop) pop.remove();
-  if (phonePop) document.querySelector(`#board-menu li[data-slug="${CSS.escape(phonePop)}"] > a`)?.setAttribute('aria-expanded', 'false');
-  phonePop = null;
+// 묶음(하위가 있는 게시판) 열고 닫기: 다시 그리지 않고 그 자리에서 아래로 스르르 (js/sidebar.js animateSub)
+// 접힌 레일에서 묶음을 누르거나, 닫힌 묶음 이름을 처음 누를 때도 이것으로 연다
+function setMenuGroup(slug, open) {
+  const set = openMenus();
+  if (open) set.add(slug); else set.delete(slug);
+  saveOpenMenus(set);
+  const li = document.querySelector(`#board-menu li[data-slug="${CSS.escape(slug)}"]`);
+  if (!li) return;
+  li.classList.toggle('closed', !open);
+  const btn = li.querySelector(':scope > .menu-toggle');
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(open));
+    btn.setAttribute('aria-label', `${li.querySelector(':scope > a .mi-name')?.textContent.trim() ?? ''} 하위 게시판 ${open ? '접기' : '펼치기'}`);
+    btn.title = `하위 게시판 ${open ? '접기' : '펼치기'}`;
+    btn.textContent = open ? '▾' : '▸';
+  }
+  animateSub(li.querySelector(':scope > ul.sub'), open);
 }
-function openMenuPop(slug) {
-  closeMenuPop();
-  const link = document.querySelector(`#board-menu li[data-slug="${CSS.escape(slug)}"] > a`);
-  const html = phonePopHtml.get(slug);
-  if (!link || !html) return;
-  phonePop = slug;
-  link.setAttribute('aria-expanded', 'true');
-  const pop = document.createElement('div');
-  pop.id = 'menu-pop';
-  pop.className = 'menu-pop';
-  pop.setAttribute('role', 'group');
-  pop.setAttribute('aria-label', `${link.dataset.name || ''} 하위 게시판`);
-  pop.innerHTML = html;
-  document.body.appendChild(pop);
-  // 상위 이름 바로 밑에, 화면 밖으로 나가지 않게
-  const r = link.getBoundingClientRect();
-  const w = pop.offsetWidth;
-  pop.style.top = `${Math.round(r.bottom + 4)}px`;
-  pop.style.left = `${Math.round(Math.max(8, Math.min(r.left, window.innerWidth - w - 8)))}px`;
+const openMenuGroup = (slug) => setMenuGroup(slug, true);
+
+// 메뉴 한 줄의 아이콘(선 아이콘, 결정 ⑤)·이름. 숫자는 오늘 새 글 수(캘린더는 오늘 일정 수), 0이면 숨긴다 (2026-12-20 사용자 요청)
+function menuItemHtml(slug, name, count, extra, activeBoard, attrs = '') {
+  const kind = /\btype-(folder|aggregate|docs|calendar)\b/.exec(extra)?.[1]
+    ?? (extra.includes('chat') ? 'chat' : extra.includes('arcade') ? 'arcade' : extra.includes('trash') ? 'trash' : 'plain');
+  const icon = LINE_ICONS[kind] ?? LINE_ICONS.plain; // 비공개 묶음도 종류 아이콘(폴더·종합), 자물쇠는 이름 옆 작은 표시만 (2026-12-20 사용자 요청)
+  const kindName = kind === 'chat' ? '채팅 ' : kind === 'plain' || kind === 'arcade' || kind === 'trash' ? '' : `${boardTypeInfo(kind).label} 게시판 `;
+  const active = slug === activeBoard;
+  return `<a href="${boardHref(slug)}" class="${active ? 'active' : ''}"${active ? ' aria-current="page"' : ''}${attrs}>
+        <span class="mi-icon">${icon}</span><span class="mi-name">${kindName ? `<span class="sr-only">${kindName}</span>` : ''}${esc(name)}${extra.includes('private') ? `<span class="lock" title="비공개 게시판">${LINE_ICONS.lock}</span>` : ''}</span><span class="count"${count !== '' ? ` title="오늘 ${kind === 'calendar' ? '일정' : '새 글'} ${count}개"` : ''}>${count === '' ? '' : `${count}<span class="sr-only">${kind === 'calendar' ? '개 오늘 일정' : '개 오늘 새 글'}</span>`}</span>
+      </a>`;
+}
+
+// "연구실" 묶음의 하위 게시판 뒤에 붙는 앱 바로가기 (2026-12-26 사용자 요청). 연구실이 안 보이는 사람에게는 함께 안 보인다
+// - J-Fitness: 이 사이트에 fitness/가 있을 때만 (운영 서버에는 올라가면 저절로 나온다). TSummon·게임 앱(LAB_GAMES): 사용자만 열 수 있는 비공개 페이지라 관리자에게만, 새 창
+const LAB_BOARD = 'laboratory';
+let hasFitness = false;
+async function findFitness() {
+  hasFitness = await fetch('fitness/', { method: 'HEAD' }).then((r) => r.ok, () => false);
+  if (hasFitness && document.querySelector(`#board-menu li[data-slug="${LAB_BOARD}"]`)) renderSidebar(menuStats, menuActive);
+}
+function labItemsHtml(depth) {
+  const newTab = ' target="_blank" rel="noopener noreferrer"';
+  const item = (id, href, icon, name, attrs = '') => `<li class="depth-${depth} app-item"><a${id ? ` id="${id}"` : ' data-lab-game'} href="${esc(href)}"${attrs}><span class="mi-icon">${icon}</span><span class="mi-name">${esc(name)}</span><span class="count"></span></a></li>`;
+  return (hasFitness ? item('fitness-link', 'fitness/', LINE_ICONS.fitness, 'J-Fitness') : '')
+    + (currentIsAdmin && TSUMMON_URL ? item('summon-link', TSUMMON_URL, LINE_ICONS.summon, 'TGame_Summon', newTab) : '')
+    + (currentIsAdmin ? LAB_GAMES.map((g) => item('', g.url, LINE_ICONS.arcade, g.name, newTab)).join('') : '');
 }
 
 function renderSidebar(stats, activeBoard) {
@@ -293,149 +367,84 @@ function renderSidebar(stats, activeBoard) {
   if (document.body.hasAttribute('data-anon')) {
     const arcade = BOARDS.find((b) => b.slug === ARCADE_BOARD);
     document.getElementById('board-menu')?.replaceChildren();
-    if (arcade) {
-      document.getElementById('board-menu').innerHTML = `<li class="arcade" data-slug="${esc(arcade.slug)}"><a href="${boardHref(arcade.slug)}" class="${activeBoard === arcade.slug ? 'active' : ''}"><span>${ARCADE_SVG}${esc(arcade.name)}</span></a></li>`;
+    if (arcade && !arcadeClosed) {
+      document.getElementById('board-menu').innerHTML = `<li class="arcade depth-1" data-slug="${esc(arcade.slug)}">${menuItemHtml(arcade.slug, arcade.name, '', 'arcade', activeBoard)}</li>`;
     }
-    document.getElementById('cafe-stats')?.replaceChildren();
     menuActive = activeBoard;
     syncExtraMenu(activeBoard);
     return;
   }
-  const counts = stats?.boards ?? {};
-  const rooms = stats?.rooms ?? {};
-  const phone = isPhoneMenu();
-  // 다른 게시판으로 옮겨 가면 그 게시판의 상위들은 펼친다 (접어 두었어도. 지금 어디에 있는지 보이게)
-  let closed = closedMenus();
-  const moved = activeBoard !== menuActive;
-  if (moved) {
-    const before = closed.size;
-    for (const slug of ancestorsOf(BOARDS, activeBoard)) closed.delete(slug);
-    if (closed.size !== before) saveClosedMenus(closed);
+  // 다른 게시판으로 옮겨 가면 그 게시판의 상위들은 펼친다 (지금 어디에 있는지 보이게)
+  const open = openMenus();
+  if (activeBoard !== menuActive) {
+    const before = open.size;
+    for (const slug of ancestorsOf(BOARDS, activeBoard)) open.add(slug);
+    if (open.size !== before) saveOpenMenus(open);
   }
-  // 휴대폰: 하위는 메뉴 줄에 펼치지 않는다 (떠 있는 창으로)
-  if (phone) closed = new Set(BOARDS.map((b) => b.slug));
-  const reopen = phone && !moved ? phonePop : null;
-  closeMenuPop();
   menuStats = stats;
   menuActive = activeBoard;
-  // 채팅형 게시판은 이름 앞에 💬, 숫자는 방 수 (화면 읽기 프로그램에는 "채팅"과 "방 N개"로 읽힌다)
-  const label = (name, extra) => `${/\btype-(folder|aggregate|docs|calendar)\b/.test(extra) ? `<span class="board-icon" aria-hidden="true">${boardTypeInfo(/\btype-(\w+)/.exec(extra)[1]).icon}</span><span class="sr-only">${boardTypeInfo(/\btype-(\w+)/.exec(extra)[1]).label} 게시판 </span>` : ''}${/\bplain\b/.test(extra) ? NORMAL_ICON : ''}${extra.includes('chat') ? `${CHAT_ICON}<span class="sr-only">채팅 </span>` : ''}${extra.includes('arcade') ? ARCADE_SVG : ''}${extra.includes('trash') ? TRASH_ICON : ''}${esc(name)}${extra.includes('private') ? '<span class="lock" title="비공개 게시판">🔒</span>' : ''}`;
-  const countHtml = (count, extra) => `<span class="count"${extra.includes('chat') && count !== '' ? ` title="채팅방 ${count}개"` : ''}>${count ?? ''}</span>`;
-  const link = (slug, name, count, extra, attrs = '', inner = null) => `<a href="${boardHref(slug)}" class="${slug === activeBoard ? 'active' : ''}"${slug === activeBoard ? ' aria-current="page"' : ''}${attrs}>
-        <span>${inner ?? label(name, extra)}</span>${countHtml(count, extra)}
-      </a>`;
-  // sub: 하위 게시판 목록(ul)과 접기·펴기 단추. 상하위 관계(DB 변경 R0008)대로 트리로 그린다
-  const item = (slug, name, count, extra = '', sub = '', attrs = '', inner = null) => `
-    <li class="${extra}" data-slug="${esc(slug)}">
-      ${link(slug, name, count, extra, attrs, inner)}${sub}
-    </li>`;
-  // 모아 보기 방식(R0010 뒤): 채팅·오락실 게시판의 숫자는 모아 보는 수 (채팅 = 볼 수 있는 채팅방 수, 오락실 = 오락실 글 수)
-  const coll = stats?.collections ?? null;
+  // 종합 게시판의 하위가 모두 캘린더면 메뉴에서 캘린더 아이콘으로 보이고 하위 메뉴는 펼치지 않는다 (2026-12-18 사용자 요청: 캘린더 고르기는 화면의 ☰ 서랍)
+  const calendarOnlyAggregate = (b) => {
+    if ((b.type ?? DEFAULT_BOARD_TYPE) !== 'aggregate') return false;
+    const kids = BOARDS.filter((c) => c.parent === b.slug);
+    return kids.length > 0 && kids.every((k) => (k.type ?? DEFAULT_BOARD_TYPE) === 'calendar' && !BOARDS.some((g) => g.parent === k.slug));
+  };
+  const countOf = (slug) => todayCount(slug, { boards: BOARDS, today: stats?.today ?? null, collection: isCollectionBoard, chatSlug: CHAT_BOARD, arcadeSlug: ARCADE_BOARD, trashSlug: TRASH_BOARD });
   const info = (b) => {
     const collected = isCollectionBoard(b.slug);
     const chat = b.kind === 'chat' || (collected && b.slug === CHAT_BOARD);
-    // 게시판 종류(R0012): 폴더·문서는 숫자 없음, 종합은 모아 보는 (볼 수 있는) 하위 게시판 글 수의 합
     const type = b.type ?? DEFAULT_BOARD_TYPE;
-    const count = !stats ? '' : collected ? (coll?.[b.slug] ?? '') : chat ? rooms[b.slug] ?? 0
-      : type === 'folder' || type === 'docs' ? '' : type === 'aggregate' ? aggregateBoards(b.slug).reduce((n, x) => n + (Number(counts[x]) || 0), 0) : counts[b.slug] ?? 0;
-    const extra = [`depth-${b.depth}`, type !== DEFAULT_BOARD_TYPE ? `type-${type}` : '', b.isPrivate ? 'private' : '', chat ? 'chat' : '', b.slug === ARCADE_BOARD && !chat ? 'arcade' : '', b.slug === TRASH_BOARD ? 'trash' : '',
-      // 일반 게시판도 이름 앞에 아이콘 📝 (2026-12-13 사용자 요청)
+    const extra = [`depth-${b.depth}`, type !== DEFAULT_BOARD_TYPE ? `type-${calendarOnlyAggregate(b) ? 'calendar' : type}` : '', b.isPrivate ? 'private' : '', chat ? 'chat' : '', b.slug === ARCADE_BOARD && !chat ? 'arcade' : '', b.slug === TRASH_BOARD ? 'trash' : '',
       type === DEFAULT_BOARD_TYPE && !chat && b.slug !== ARCADE_BOARD && b.slug !== TRASH_BOARD ? 'plain' : ''].join(' ').replace(/\s+/g, ' ').trim();
-    return { count, extra };
+    return { count: countOf(b.slug), extra };
   };
-  // 휴대폰 창 안 목록: 맨 위에 상위 게시판, 그 아래 하위 전체(3단계까지 모두 펼침)
-  const popTree = (slug) => {
-    const kids = BOARDS.filter((c) => c.parent === slug);
-    if (!kids.length) return '';
-    return `<ul>${kids.map((k) => { const { count, extra } = info(k); return `<li class="${extra}" data-slug="${esc(k.slug)}">${link(k.slug, k.name, count, extra)}${popTree(k.slug)}</li>`; }).join('')}</ul>`;
-  };
-  phonePopHtml = new Map();
+  // 관리자 화면 메뉴 회원·비회원·게시판: 관리자 화면 탭 대신 사이드바 "관리자" 묶음 맨 아래 (2026-12-20 사용자 요청)
+  // "관리자"라는 최상위 게시판이 없으면 맨 아래에 "관리자" 묶음을 따로 만든다. 관리자에게만
+  const adminTab = parseRoute().name === 'admin' ? (ADMIN_TABS.some(([k]) => k === parseRoute().params.get('tab')) ? parseRoute().params.get('tab') : 'members') : null;
+  // 운영 서버에서 끈 게시판·오락실은 메뉴에서 뺀다 (R0043). 게시판을 끄면 오락실만 맨 윗단계로 남는다
+  const shown = BOARDS.filter((b) => (b.slug === ARCADE_BOARD ? !arcadeClosed : !boardsClosed));
+  const roots = boardsClosed ? shown.map((b) => ({ ...b, depth: 1 })) : shown.filter((b) => b.depth === 1);
+  const adminHost = currentIsAdmin ? shown.find((b) => b.depth === 1 && b.name.trim() === '관리자')?.slug ?? null : null;
+  if (adminTab && adminHost) open.add(adminHost);
+  // 회원 관리(안에 회원·비회원 탭) · 게시판 관리 (2026-12-20 사용자 요청)
+  const adminItems = !currentIsAdmin ? '' : ADMIN_SIDE_MENU.map(([k, label, tabs]) => { const on = tabs.includes(adminTab); return `<li class="depth-2 admin-item" data-admin-tab="${k}"><a href="#/admin?tab=${k}" class="${on ? 'active' : ''}"${on ? ' aria-current="page"' : ''}><span class="mi-icon">${LINE_ICONS[k === 'members' ? 'user' : k === 'home' ? 'image' : k === 'server' ? 'server' : 'gear']}</span><span class="mi-name">${label}</span><span class="count"></span></a></li>`; }).join('');
   const node = (b) => {
     const { count, extra: base } = info(b);
-    const kids = BOARDS.filter((c) => c.parent === b.slug);
-    const isClosed = kids.length > 0 && closed.has(b.slug);
-    const sub = !kids.length ? '' : `${phone ? '' : `
-      <button type="button" class="menu-toggle" data-menu-toggle="${esc(b.slug)}" aria-expanded="${isClosed ? 'false' : 'true'}" aria-label="${esc(b.name)} 하위 게시판 ${isClosed ? '펼치기' : '접기'}" title="하위 게시판 ${isClosed ? '펼치기' : '접기'}">${isClosed ? '▸' : '▾'}</button>`}
-      <ul class="sub"${isClosed ? ' hidden' : ''}>${kids.map(node).join('')}</ul>`;
-    const extra = [base, kids.length ? 'has-sub' : '', isClosed ? 'closed' : ''].join(' ').replace(/\s+/g, ' ').trim();
-    if (!(phone && kids.length && b.depth === 1)) return item(b.slug, b.name, count, extra, sub);
-    // 휴대폰 최상위: 창 목록을 만들어 두고, 하위에 들어가 있으면 이름 자리에 "📁 + 지금 게시판"
-    const { count: c0, extra: e0 } = info(b);
-    phonePopHtml.set(b.slug, `<ul class="menu-pop-top"><li class="${e0}" data-slug="${esc(b.slug)}">${link(b.slug, b.name, c0, e0)}</li></ul>${popTree(b.slug)}`);
-    const inside = activeBoard && activeBoard !== b.slug && ancestorsOf(BOARDS, activeBoard).includes(b.slug) ? BOARDS.find((x) => x.slug === activeBoard) : null;
-    const attrs = ` aria-haspopup="true" aria-expanded="false" data-name="${esc(b.name)}"`;
-    if (!inside) return item(b.slug, b.name, count, extra, sub, attrs);
-    const ci = info(inside);
-    const inner = `<span class="menu-folder" aria-hidden="true">📁</span><span class="sr-only">${esc(b.name)} 안의 </span>${label(inside.name, ci.extra)}`;
+    const kids = calendarOnlyAggregate(b) ? [] : shown.filter((c) => c.parent === b.slug);
+    const more = (b.slug === LAB_BOARD ? labItemsHtml(b.depth + 1) : '') + (b.slug === adminHost ? adminItems : '');
+    const hasSub = kids.length > 0 || Boolean(more);
+    const isClosed = hasSub && !open.has(b.slug);
+    const extra = [base, hasSub ? 'has-sub' : '', isClosed ? 'closed' : ''].join(' ').replace(/\s+/g, ' ').trim();
+    const sub = !hasSub ? '' : `
+      <button type="button" class="menu-toggle" data-menu-toggle="${esc(b.slug)}" aria-expanded="${isClosed ? 'false' : 'true'}" aria-label="${esc(b.name)} 하위 게시판 ${isClosed ? '펼치기' : '접기'}" title="하위 게시판 ${isClosed ? '펼치기' : '접기'}">${isClosed ? '▸' : '▾'}</button>
+      <ul class="sub"${isClosed ? ' hidden' : ''}>${kids.map(node).join('')}${more}</ul>`;
     return `
-    <li class="${extra} inside" data-slug="${esc(b.slug)}">
-      <a href="${boardHref(b.slug)}" class="active" aria-current="page"${attrs}>
-        <span>${inner}</span>${countHtml(ci.count, ci.extra)}
-      </a>${sub}
+    <li class="${extra}" data-slug="${esc(b.slug)}">
+      ${menuItemHtml(b.slug, b.name, count, extra, activeBoard)}${sub}
     </li>`;
   };
   const menu = document.getElementById('board-menu');
-  // '전체글보기' 메뉴는 없앴다 (2026-12-12 사용자 요청, 작업 로그 78장). 첫 화면 #/ 은 그대로 전체 글 목록
-  menu.innerHTML = BOARDS.filter((b) => b.depth === 1).map(node).join('');
+  // '전체글보기' 메뉴는 없앴다 (2026-12-12 사용자 요청, 작업 로그 78장)
+  const adminAlone = adminItems && !adminHost
+    ? (() => {
+      const closed = !open.has('__admin') && !adminTab;
+      return `<li class="depth-1 private has-sub${closed ? ' closed' : ''}" data-slug="__admin"><a href="#/admin" class="${adminTab ? 'active' : ''}"><span class="mi-icon">${LINE_ICONS.folder}</span><span class="mi-name">관리자</span><span class="count"></span></a>
+      <button type="button" class="menu-toggle" data-menu-toggle="__admin" aria-expanded="${closed ? 'false' : 'true'}" aria-label="관리자 하위 메뉴 ${closed ? '펼치기' : '접기'}" title="하위 메뉴 ${closed ? '펼치기' : '접기'}">${closed ? '▸' : '▾'}</button>
+      <ul class="sub"${closed ? ' hidden' : ''}>${adminItems}</ul></li>`;
+    })()
+    : '';
+  menu.innerHTML = roots.map(node).join('') + adminAlone;
   if (!menu.dataset.bound) {
     // 접기·펴기 단추 (메뉴를 다시 그려도 한 번만 건다)
     menu.dataset.bound = '1';
     menu.addEventListener('click', (e) => {
-      // 휴대폰: 하위가 있는 상위를 누르면 들어가지 않고 하위 창을 연다. 창이 열린 상위를 또 누르면 들어간다
-      // (하위에 들어가 있어 "📁 + 지금 게시판"이 보일 때는 창을 닫기만 한다 — 상위 게시판은 창 맨 위 링크로)
-      const parentLink = isPhoneMenu() ? e.target.closest('#board-menu > li.has-sub > a') : null;
-      if (parentLink) {
-        const li = parentLink.parentElement;
-        const slug = li.dataset.slug;
-        if (phonePop === slug && !li.classList.contains('inside')) { closeMenuPop(); return; }
-        e.preventDefault();
-        if (phonePop === slug) closeMenuPop(); else openMenuPop(slug);
-        return;
-      }
       const btn = e.target.closest('[data-menu-toggle]');
       if (!btn) return;
       e.preventDefault();
       const slug = btn.dataset.menuToggle;
-      const set = closedMenus();
-      if (set.has(slug)) set.delete(slug); else set.add(slug);
-      saveClosedMenus(set);
-      renderSidebar(menuStats, menuActive);
-      document.querySelector(`[data-menu-toggle="${CSS.escape(slug)}"]`)?.focus();
+      setMenuGroup(slug, !openMenus().has(slug));
     });
-    // 휴대폰 창: 바깥을 누르거나 Esc·메뉴 줄 밀기·화면 크기 바뀜이면 닫는다. 창 안 링크를 누르면 그 게시판으로 가며 닫힌다
-    document.addEventListener('click', (e) => {
-      if (!phonePop) return;
-      if (e.target.closest('#menu-pop a')) { closeMenuPop(); return; }
-      if (e.target.closest('#menu-pop') || e.target.closest('#board-menu > li.has-sub > a')) return;
-      closeMenuPop();
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape' || !phonePop) return;
-      const slug = phonePop;
-      closeMenuPop();
-      document.querySelector(`#board-menu li[data-slug="${CSS.escape(slug)}"] > a`)?.focus();
-    });
-    menu.addEventListener('scroll', () => closeMenuPop(), { passive: true });
-    window.addEventListener('resize', () => closeMenuPop());
-    // 화면 너비가 휴대폰 ↔ PC로 바뀌면 그에 맞는 접힘으로 다시 그린다
-    if (typeof matchMedia === 'function') matchMedia(PHONE_MENU).addEventListener?.('change', () => renderSidebar(menuStats, menuActive));
   }
-  // 휴대폰(메뉴가 옆으로 미는 한 줄)에서는 지금 게시판이 줄 밖에 있으면 보이는 곳으로 민다 (쪽 전체는 움직이지 않게 메뉴 줄만)
-  const current = menu.querySelector('a.active');
-  if (current && menu.scrollWidth > menu.clientWidth + 1) {
-    const box = menu.getBoundingClientRect();
-    const a = current.getBoundingClientRect();
-    if (a.left < box.left || a.right > box.right) menu.scrollLeft += a.left - box.left - 24;
-  }
-  // 같은 게시판에서 메뉴만 다시 그렸으면(숫자 새로 고침 등) 열려 있던 휴대폰 창을 다시 연다
-  if (reopen) requestAnimationFrame(() => { if (!phonePop && isPhoneMenu()) openMenuPop(reopen); });
-
-  const num = (n) => (stats ? n : '-');
-  document.getElementById('cafe-stats').innerHTML = `
-    <div><dt>회원</dt><dd>${num(stats?.users)}</dd></div>
-    <div><dt>전체글</dt><dd>${num(stats?.posts)}</dd></div>
-    <div><dt>댓글</dt><dd>${num(stats?.comments)}</dd></div>`;
-
   syncExtraMenu(activeBoard);
 }
 
@@ -447,11 +456,11 @@ function syncExtraMenu(activeBoard) {
   const legacyChat = document.getElementById('chat-menu-item');
   const chatInBoards = Boolean(api?.chatBoardsReady() || api?.collectionsReady());
   const anon = document.body.hasAttribute('data-anon');
-  if (legacyChat) legacyChat.hidden = chatInBoards || anon;
+  if (legacyChat) legacyChat.hidden = chatInBoards || anon || boardsClosed;
   document.getElementById('chat-link')?.classList.toggle('active', activeBoard === 'chat' && !chatInBoards);
   // 예전 "오락실" 메뉴(game/ 링크)는 오락실 게시판(R0006)이 없을 때만 보인다 (그 뒤에는 오락실 게시판이 게시판 목록에 있다)
   const legacyArcade = document.getElementById('arcade-menu-item');
-  if (legacyArcade) legacyArcade.hidden = hasArcadeBoard();
+  if (legacyArcade) legacyArcade.hidden = hasArcadeBoard() || arcadeClosed;
   // 상자 안에 보이는 메뉴가 하나도 없으면 상자도 숨긴다
   const extraMenu = document.getElementById('extra-menu');
   if (extraMenu) extraMenu.hidden = [legacyChat, legacyArcade].every((el) => !el || el.hidden);
@@ -513,7 +522,7 @@ function postRow(post, { showBoard, notice = false }) {
           ${notice ? '<span class="tag-notice">공지</span>' : ''}
           ${showBoard && !notice ? `<span class="board-label">${esc(boardName(post.board))}</span>` : ''}
           ${guestMark(post.is_guest)}${postTitleLink(post)}${post.hidden ? '<span class="hidden-mark" title="비공개 글" aria-label="비공개 글">🔒</span>' : ''}
-          ${postTypeMark(post)}${post.commentCount ? `<span class="comment-count" title="댓글 ${post.commentCount}개">[${post.commentCount}]</span>` : ''}
+          ${boardTypeOf(post.board) === 'calendar' ? '<span class="cal-mark" title="일정 글" aria-label="일정 글">🗓️</span>' : ''}${postTypeMark(post)}${post.commentCount ? `<span class="comment-count" title="댓글 ${post.commentCount}개">[${post.commentCount}]</span>` : ''}
           ${post.isNew ? '<span class="badge-new" title="새 글">N</span>' : ''}
         </div>
         <div class="post-card-meta">
@@ -611,8 +620,11 @@ async function renderList(slug, params, isCurrent, { home = false } = {}) {
     const docsUser = await api.currentUser();
     if (!isCurrent()) return slug;
     const writeHref = docsUser && writableBoards({ isAdmin: currentIsAdmin }).some((b) => b.slug === slug) ? `#/write?board=${encodeURIComponent(slug)}` : null;
+    // 기획서 "확인완료" (R0036, 2026-12-20 사용자 요청): 이 게시판 폴더 아래 Checked 폴더를 쓰는 문서 게시판이 있으면 파일마다 확인완료 단추
+    const checkedBoard = typed.docsPath ? BOARDS.find((b) => (b.type ?? DEFAULT_BOARD_TYPE) === 'docs' && b.docsPath && b.docsPath.replace(/\/+$/, '') === `${typed.docsPath.replace(/\/+$/, '')}/Checked`) : null;
     const shown = await renderDocsBoard({
       view, board: typed, params, isCurrent, api, writeHref,
+      checked: checkedBoard ? { to: `Docs/${checkedBoard.docsPath.replace(/\/+$/, '')}`, name: checkedBoard.name } : null,
       postRow: (p) => postRow(p, { showBoard: false }),
       afterRows: (root) => { watchThumbs(root); fillLinkThumbs(root); bindLinkPosts(root); },
     });
@@ -626,6 +638,16 @@ async function renderList(slug, params, isCurrent, { home = false } = {}) {
     if (!isCurrent()) return slug;
     const canWrite = Boolean(calUser) && writableBoards({ isAdmin: currentIsAdmin }).some((b) => b.slug === slug);
     return renderCalendar({ view, api, board: typed, params, isCurrent, canWrite, toast });
+  }
+  // 종합 게시판 아래에 캘린더 게시판이 있으면 종합 게시판도 달력으로 (2026-12-17 사용자 요청). 일반 하위 글은 "글 목록"(?v=posts)·검색에서
+  if (typed && boardType === 'aggregate' && api.calendarReady() && !params.get('q') && params.get('v') !== 'posts') {
+    const calendars = aggregateCalendars(slug);
+    if (calendars.length) {
+      const calUser = await api.currentUser();
+      if (!isCurrent()) return slug;
+      const others = BOARDS.filter((b) => b.type !== 'calendar' && aggregateBoards(slug).includes(b.slug)).map((b) => ({ slug: b.slug, name: b.name }));
+      return renderCalendar({ view, api, board: typed, params, isCurrent, canWrite: Boolean(calUser), toast, calendars, others, writable: writableBoards({ isAdmin: currentIsAdmin }) });
+    }
   }
   const aggregate = boardType === 'aggregate';
   const board = slug === 'all' || BOARDS.some((b) => b.slug === slug) ? slug : 'all';
@@ -650,7 +672,7 @@ async function renderList(slug, params, isCurrent, { home = false } = {}) {
     result = await api.listPosts({ board, q, page: params.get('page'), pageSize: PAGE_SIZE, collection: arcadeAll ? 'arcade' : null, boards: aggregate ? aggregateBoards(board) : null });
   }
   if (!isCurrent()) return board;
-  const title = board === 'all' ? '전체글보기' : boardName(board);
+  const title = board === 'all' ? (q ? '전체 게시판' : '전체글보기') : boardName(board);
   const showBoard = board === 'all' || arcadeAll || aggregate;
   // 글쓰기 단추: 검색 단추 바로 오른쪽 (2026-12-05 사용자 지시, 작업 로그 54장). 회원에게만 (비회원·방문자는 회원 로그인 안내, 작업 로그 33장), 공지사항은 관리자에게만
   const listUser = await api.currentUser();
@@ -673,17 +695,14 @@ async function renderList(slug, params, isCurrent, { home = false } = {}) {
   ].join('');
 
   view.innerHTML = `
-    ${home ? '<h2 class="home-list-title" id="home-list">새 글</h2>' : ''}
+    ${home && !q ? '<h2 class="home-list-title" id="home-list">새 글</h2>' : ''}
     <div class="board-head">
       <h1 class="board-title">${arcadeAll ? ARCADE_SVG : ''}${esc(title)}<span class="board-total">${result.total}개의 글</span></h1>
-      <form class="search" id="search-form" role="search">
-        <input class="input" name="q" type="search" placeholder="제목·내용·작성자 검색" value="${esc(q)}" aria-label="검색어">
-        <button class="btn" type="submit">검색</button>
-        ${canWriteHere && listUser ? `<a class="btn btn-primary list-write" href="#/write${board !== 'all' ? `?board=${board}` : ''}">글쓰기</a>` : ''}
-      </form>
+      ${q ? `<p class="search-note" id="search-note">‘${esc(q)}’ 검색 결과 <a href="${home ? '#/' : boardHref(board)}" aria-label="검색 지우기">✕</a></p>` : ''}
     </div>
+    ${canWriteHere && listUser ? `<a class="write-fab list-write" id="write-fab" href="#/write${board !== 'all' ? `?board=${board}` : ''}" aria-label="글쓰기" title="글쓰기">+</a>` : ''}
     ${arcadeHead}
-    ${aggregate ? `<p class="aggregate-help" id="aggregate-help">🗂️ <strong>종합 게시판</strong>: 하위 게시판${aggregateBoards(board).length ? `(${aggregateBoards(board).map((x) => esc(boardName(x))).join(', ')})` : ''}의 글${docsBoards.length ? '과 문서' : ''}를 모아 보여 줘요. 글은 각 게시판에서 써요.</p>` : ''}
+    ${aggregate ? `<p class="aggregate-help" id="aggregate-help">${api.calendarReady() && aggregateCalendars(board).length ? `<a class="btn btn-small" href="#/board/${encodeURIComponent(board)}">🗓️ 달력</a> ` : ''}🗂️ <strong>종합 게시판</strong>: 하위 게시판${aggregateBoards(board).length ? `(${aggregateBoards(board).map((x) => esc(boardName(x))).join(', ')})` : ''}의 글${docsBoards.length ? '과 문서' : ''}를 모아 보여 줘요. 글은 각 게시판에서 써요.</p>` : ''}
     <ul class="post-list" aria-label="${esc(title)} 글 목록">
       ${rows || `<li class="post-empty empty">${q ? `‘${esc(q)}’에 대한 검색 결과가 없어요.` : aggregate ? (aggregateBoards(board).length || docsBoards.length ? '하위 게시판에 아직 글이 없어요.' : '아직 하위 게시판이 없어요. 관리자 화면에서 이 게시판 아래로 게시판을 옮겨 주세요.') : '아직 글이 없어요. 첫 글을 남겨 보세요!'}</li>`}
     </ul>
@@ -692,11 +711,7 @@ async function renderList(slug, params, isCurrent, { home = false } = {}) {
   watchThumbs(view);
   fillLinkThumbs(view);
   bindLinkPosts(view.querySelector('.post-list'));
-  view.querySelector('#search-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const keyword = new FormData(e.currentTarget).get('q').toString().trim();
-    location.hash = boardHref(board, { q: keyword });
-  });
+  // 검색은 머리 줄 돋보기에서 (2026-12-20 사용자 요청: 목록 위 검색칸·글쓰기 단추는 없애고 글쓰기는 오른쪽 아래 +)
   document.title = home ? 'J-Board' : `${title} - J-Board`;
   return board;
 }
@@ -770,12 +785,8 @@ async function renderFeed(board, params, isCurrent) {
   view.innerHTML = `
     <div class="board-head">
       <h1 class="board-title">${esc(board.name)}<span class="board-total">${first.total}개의 글</span></h1>
-      <form class="search" id="search-form" role="search">
-        <input class="input" name="q" type="search" placeholder="제목·내용·작성자 검색" aria-label="검색어">
-        <button class="btn" type="submit">검색</button>
-        ${canWriteHere && listUser ? `<a class="btn btn-primary list-write" href="#/write?board=${encodeURIComponent(slug)}">글쓰기</a>` : ''}
-      </form>
     </div>
+    ${canWriteHere && listUser ? `<a class="write-fab list-write" id="write-fab" href="#/write?board=${encodeURIComponent(slug)}" aria-label="글쓰기" title="글쓰기">+</a>` : ''}
     ${first.notices.length ? `<ul class="post-list feed-notices" aria-label="공지">${first.notices.map((p) => postRow(p, { showBoard: false, notice: true })).join('')}</ul>` : ''}
     <div class="feed" id="feed" aria-label="${esc(board.name)} 글"></div>
     <div class="feed-foot"><button class="btn" type="button" id="feed-more" hidden>더 보기</button></div>`;
@@ -810,11 +821,6 @@ async function renderFeed(board, params, isCurrent) {
     const prev = editorCleanup;
     editorCleanup = () => { io.disconnect(); prev?.(); };
   }
-  view.querySelector('#search-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const keyword = new FormData(e.currentTarget).get('q').toString().trim();
-    location.hash = boardHref(slug, { q: keyword });
-  });
   document.title = `${board.name} - J-Board`;
   return slug;
 }
@@ -1197,13 +1203,18 @@ async function renderPost(id, isCurrent) {
   } catch { /* 무시 */ }
 
   const [post, user, ev] = await Promise.all([api.getPost(id, { countView }), api.currentUser(), api.getEvent(id).catch(() => null)]);
+  const trip = post.board === 'jphoto' ? await api.getPhotoTrip(id).catch(() => null) : null; // J-Photo 블로그 글 (R0035)
   try { sessionStorage.setItem(seenKey, '1'); } catch { /* 무시 */ }
   // 캘린더 일정 (R0032): 반복 일정은 어느 회차에서 들어왔는지(?on=날짜)를 카드에 보인다
   const onParam = parseRoute().params.get('on');
   const on = ev && parseDate(onParam) && isOccurrence(ev.rule, ev.startDate, onParam, ev.exdates) ? onParam : null;
   if (!isCurrent()) return post.board;
+  if (isArcadePost(post) ? arcadeClosed : boardsClosed) {
+    view.innerHTML = closedHtml(isArcadePost(post) ? ARCADE_CLOSED_TEXT : BOARDS_CLOSED_TEXT);
+    return 'all';
+  }
   // 로그인하지 않은 사람은 오락실 글만 본다 (2026-12-17)
-  if (!user && !window.__tttAllowAnon && post.board !== ARCADE_BOARD && post.post_type !== 'arcade') {
+  if (!user && !window.__tttAllowAnon && !isArcadePost(post)) {
     location.replace(memberLoginHref(location.hash || '#/'));
     return post.board;
   }
@@ -1303,7 +1314,9 @@ async function renderPost(id, isCurrent) {
       </div>
       ${ev && !post.inTrash ? eventCardHtml(ev, { on }) : ''}
       ${arcadeBox(post)}
+      ${trip ? photoTripHtml(trip, { mapOn: !!NAVER_MAP_CLIENT_ID }) : ''}
       ${shownContent === null ? '' : post.isPage ? '<div class="post-body post-page" id="post-body"><p class="loading">HTML 글을 불러오는 중…</p></div>' : `<div class="post-body" id="post-body">${post.content_format === 'html' ? '' : esc(shownContent)}</div>`}
+      ${ev?.location && !post.inTrash ? placeMapHtml(ev.location, esc) : ''}
       <div class="post-actions">
         <div>
           <a class="btn" href="${boardHref(post.board)}">목록</a>
@@ -1362,6 +1375,20 @@ async function renderPost(id, isCurrent) {
   }
 
   // 편집기로 쓴 글(html)은 정화한 뒤에 그린다. 옛 글(text)은 위에서 이스케이프해 넣은 그대로다
+  if (trip) {
+    api.photoUrls(trip.items.map((it) => it.path)).then((urls) => {
+      if (!isCurrent()) return;
+      view.querySelectorAll('[data-photo-path]').forEach((box) => {
+        const url = urls.get(box.dataset.photoPath);
+        if (!url) return;
+        const img = document.createElement('img');
+        img.src = url; img.alt = ''; img.loading = 'lazy';
+        box.prepend(img);
+      });
+    });
+    mountRouteMap(view.querySelector('#trip-map'), trip.items, NAVER_MAP_CLIENT_ID);
+  }
+  if (ev?.location && !post.inTrash) mountPlaceMap(view.querySelector('#place-map'), ev.location, NAVER_MAP_CLIENT_ID);
   if (post.content_format === 'html' && shownContent !== null) renderRich(view.querySelector('#post-body'), shownContent);
   // J-Board 버전 2 (기획 1·2장): 주소만 있는 글은 큰 링크 카드, 유튜브 주소만 있는 글은 바로 재생 칸,
   const postBody = view.querySelector('#post-body');
@@ -1741,7 +1768,10 @@ async function renderForm({ editId, board }, isCurrent) {
   // 작성자: 회원은 회원 이름, 비회원은 등록된 비회원 이름을 서버가 정한다 (화면에 칸을 두지 않는다)
   const writable = writableBoards(user); // 공지사항은 관리자만
   const fallback = writable.find((b) => b.slug === 'free')?.slug ?? writable.find((b) => b.slug !== NOTICE_BOARD)?.slug ?? writable[0]?.slug;
-  const selected = post?.board ?? (writable.some((b) => b.slug === board) ? board : fallback);
+  // 종합 게시판 달력에서 온 새 일정(#/write?board=<하위 캘린더>&agg=<종합>): 쓸 수 있는 하위 캘린더 중에서 고른다 (2026-12-17)
+  const aggSlug = !editing && api.calendarReady() && boardTypeOf(parseRoute().params.get('agg')) === 'aggregate' ? parseRoute().params.get('agg') : null;
+  const aggTargets = aggSlug ? writableTargets(aggregateCalendars(aggSlug), writable) : [];
+  const selected = post?.board ?? (aggTargets.length ? (aggTargets.some((b) => b.slug === board) ? board : defaultTarget(aggSlug, aggTargets)) : writable.some((b) => b.slug === board) ? board : fallback);
   // 캘린더 일정 (R0032): 캘린더 게시판의 새 글이거나 일정이 붙은 글을 고칠 때 "일정 상자"를 얹는다 (회원만)
   // 반복 일정의 한 회차에서 들어오면(#/edit/3?on=2026-12-24) 그 회차 날짜로 열고, 저장할 때 범위를 묻는다
   const formParams = parseRoute().params;
@@ -1800,7 +1830,7 @@ async function renderForm({ editId, board }, isCurrent) {
 
   view.innerHTML = `
     <div class="write-head">
-      <h1 class="write-title">${useEvent ? (editing ? '일정 수정' : '일정 쓰기') : editing ? '글 수정' : '글쓰기'} <span class="write-board">· ${esc(boardName(selected))}</span></h1>${typePicker}${typeFixed}
+      <h1 class="write-title">${useEvent ? (editing ? '일정 수정' : '일정 쓰기') : editing ? '글 수정' : '글쓰기'} <span class="write-board">· ${esc(boardName(aggTargets.length ? aggSlug : selected))}</span></h1>${typePicker}${typeFixed}
     </div>
     ${typePicker || (typeFixed && !editing) ? `<p class="post-type-hint" id="post-type-hint">${typeHint(firstType)}</p>` : ''}
     <form class="form-grid" id="post-form" novalidate>
@@ -1822,6 +1852,7 @@ async function renderForm({ editId, board }, isCurrent) {
         <div class="page-preview-head"><button type="button" class="btn btn-small" id="page-preview-btn">미리 보기</button></div>
         <div class="page-preview" id="page-preview"></div>
       </div>` : ''}
+      ${useEvent && aggTargets.length ? `<div class="field"><label class="cal-target" for="ev-board">🗓️ 넣을 캘린더 <select class="input" id="ev-board">${aggTargets.map((b) => `<option value="${esc(b.slug)}"${b.slug === selected ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label></div>` : ''}
       ${useEvent ? '<div class="field ev-field" id="ev-mount"></div>' : ''}
       <div class="field" id="editor-field">
         <div id="f-editor" aria-label="제목(첫 줄)과 내용"><p class="loading">편집기를 불러오는 중…</p></div>
@@ -1835,7 +1866,7 @@ async function renderForm({ editId, board }, isCurrent) {
       </div>` : ''}
       <p class="error" id="form-error"></p>
       <div class="form-actions">
-        <a class="btn" href="${editing ? `#/post/${post.id}` : boardHref(selected)}">취소</a>
+        <a class="btn" href="${editing ? `#/post/${post.id}` : boardHref(aggTargets.length ? aggSlug : selected)}">취소</a>
         <button class="btn btn-primary" type="submit">${editing ? '수정 완료' : '등록'}</button>
       </div>
     </form>`;
@@ -1991,7 +2022,9 @@ async function renderForm({ editId, board }, isCurrent) {
     }
     // 캘린더 일정: 글 + 일정을 한 번에 (calendar_save_event). 반복 일정의 회차를 고쳤으면 범위를 묻는다 (기획 2-4·3장)
     if (eventBox && !view.querySelector('#ev-mount').hidden) {
-      const postData = { board: selected, title, content: postEditor.getBodyHTML(), contentFormat: 'html', postType: pickedType() };
+      const target = view.querySelector('#ev-board')?.value || selected;
+      if (aggSlug) rememberTarget(aggSlug, target);
+      const postData = { board: target, title, content: postEditor.getBodyHTML(), contentFormat: 'html', postType: pickedType() };
       try {
         const evForm = eventBox.read();
         validateEvent(evForm);
@@ -2299,6 +2332,39 @@ async function renderSignup(params, isCurrent) {
 }
 
 // 회원 정보 (2026-12-16 사용자 요청): 상단 이름을 누르면 온다. 이메일·닉네임을 보이고, "비밀번호"를 누르면 변경 칸이 열린다. 회원만
+// 내 가족 목록 (R0035): 함수가 없으면(R0035 전) 칸 전체를 숨긴다
+function mountFamily(root, isCurrent) {
+  const box = root.querySelector('#acc-family');
+  if (!box) return;
+  const list = box.querySelector('#family-list');
+  const found = box.querySelector('#family-found');
+  const err = box.querySelector('#family-error');
+  const item = (m, label, act) => `<li>${esc(m.name)} <button class="btn btn-small" type="button" data-${act}="${esc(m.id)}">${label}</button></li>`;
+  const refresh = async () => {
+    const rows = await api.familyList();
+    if (!isCurrent()) return;
+    list.innerHTML = rows.length ? rows.map((m) => item(m, '빼기', 'fam-del')).join('') : '<li class="hint">아직 없어요.</li>';
+  };
+  refresh().catch(() => { box.hidden = true; });
+  const run = async (fn) => {
+    err.textContent = '';
+    try { await fn(); } catch (e) { err.textContent = e.message; }
+  };
+  box.querySelector('#family-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    run(async () => {
+      const rows = await api.familyFind(box.querySelector('#family-q').value);
+      found.innerHTML = rows.length ? rows.map((m) => item(m, '넣기', 'fam-add')).join('') : '<li class="hint">그 닉네임의 회원이 없어요.</li>';
+    });
+  });
+  box.addEventListener('click', (e) => {
+    const add = e.target.closest('[data-fam-add]');
+    const del = e.target.closest('[data-fam-del]');
+    if (add) run(async () => { await api.familyAdd(add.dataset.famAdd); found.innerHTML = ''; await refresh(); });
+    else if (del) run(async () => { await api.familyRemove(del.dataset.famDel); await refresh(); });
+  });
+}
+
 async function renderAccount(isCurrent) {
   const user = await api.currentUser();
   if (!isCurrent()) return 'all';
@@ -2336,6 +2402,7 @@ async function renderAccount(isCurrent) {
         </div>
       </form>
       ${api.calendarReady() ? '<section class="acc-section" id="acc-push"></section>' : ''}
+      <section class="acc-section" id="acc-family"><h3>내 가족</h3><p class="hint">여기에 넣은 회원은 "가족"으로 공개한 내 J-Photo 글을 볼 수 있어요.</p><ul class="family-list" id="family-list"></ul><form class="family-find" id="family-form"><input class="input" id="family-q" maxlength="30" placeholder="닉네임으로 찾기" aria-label="가족으로 넣을 회원 닉네임"><button class="btn" type="submit">찾기</button></form><ul class="family-list" id="family-found"></ul><p class="error" id="family-error" role="alert"></p></section>
       <section class="acc-section" id="acc-install"></section>
     </div>`;
   // 알림 설정 (R0032 뒤)·앱 설치. #/account?s=push로 오면 알림 설정으로 내려간다
@@ -2345,6 +2412,7 @@ async function renderAccount(isCurrent) {
       if (isCurrent() && parseRoute().params.get('s') === 'push') pushBox.scrollIntoView({ block: 'start' });
     }).catch((err) => { pushBox.innerHTML = `<p class="error">${esc(err.message)}</p>`; });
   }
+  mountFamily(view, isCurrent);
   const stopInstall = mountInstall(view.querySelector('#acc-install'));
   const prevCleanup = editorCleanup;
   editorCleanup = () => { stopInstall(); prevCleanup?.(); };
@@ -2640,7 +2708,9 @@ function startGuestBeat() {
 // ── 관리자 ──────────────────────────────────────────────
 // 관리자만 볼 수 있다 (화면에서도 막고, 서버 함수도 관리자인지 다시 확인한다)
 // 탭: 회원(목록·관리자 지정·탈퇴) / 비회원(이름 해제) / 게시판(목록: 끌어서 옮기기·수정·삭제·만들기, 수정 화면: 이름·상위·비공개·접근할 수 있는 회원)
-const ADMIN_TABS = [['members', '회원'], ['guests', '비회원'], ['boards', '게시판']];
+const ADMIN_TABS = [['members', '회원'], ['guests', '비회원'], ['boards', '게시판'], ['home', '메인화면'], ['server', '서버']];
+// 사이드바 "관리자" 묶음 아래 메뉴: [주소 탭, 이름, 이 메뉴가 고른 표시를 받는 탭들]
+const ADMIN_SIDE_MENU = [['members', '회원 관리', ['members', 'guests']], ['boards', '게시판 관리', ['boards']], ['home', '메인화면 관리', ['home']], ['server', '서버 관리', ['server']]];
 
 const shortDate = (iso) => (iso ? formatFullDate(iso) : '-');
 
@@ -2695,8 +2765,11 @@ async function renderAdmin(params, isCurrent) {
   if (!isCurrent()) return 'admin';
   if (!user?.isAdmin) throw new Error('관리자만 볼 수 있는 화면이에요.');
   const tab = ADMIN_TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : 'members';
-  const tabs = `<nav class="admin-tabs" aria-label="관리자 메뉴">${ADMIN_TABS
-    .map(([k, label]) => `<a href="#/admin?tab=${k}" class="${k === tab ? 'active' : ''}">${label}</a>`).join('')}</nav>`;
+  // 사이드바 "관리자" 묶음 아래 회원 관리·게시판 관리 (2026-12-20 사용자 요청). 회원 관리 안에는 예전처럼 회원·비회원 탭
+  const tabs = tab === 'boards' || tab === 'home' || tab === 'server'
+    ? `<p class="admin-where">${{ home: '메인화면 관리', server: '서버 관리', boards: '게시판 관리' }[tab]}</p>`
+    : `<p class="admin-where">회원 관리</p><nav class="admin-tabs" aria-label="회원 관리">${ADMIN_TABS.filter(([k]) => k === 'members' || k === 'guests')
+      .map(([k, label]) => `<a href="#/admin?tab=${k}" class="${k === tab ? 'active' : ''}"${k === tab ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 
   let body = '';
   let bind = () => {};
@@ -2769,6 +2842,160 @@ async function renderAdmin(params, isCurrent) {
         } catch (err) { toast(err.message); }
       }));
     };
+  } else if (tab === 'server') {
+    // 서버 관리 (R0042·R0043, 2026-12-26 사용자 요청): 운영 서버의 로그인·게시판·오락실 켬/끔
+    const set = await api.serverSettings();
+    if (!isCurrent()) return 'admin';
+    if (!set.ready) {
+      body = '<p class="admin-help">서버 관리는 DB 변경(R0042)이 적용된 뒤에 쓸 수 있어요.</p>';
+    } else {
+      const switches = [
+        ['prod_login', '로그인', '아무것도 쓸 수 없어요. 회원·비회원 모두 들어올 수 없고 게시판·오락실·게임이 함께 막혀요(첫 화면 그림과 안내만 보여요). 다시 켜는 것은 개발 서버에서 해요.', '운영 서버에서 회원·비회원 모두 나가게 되고, 게시판·오락실·게임을 아무도 쓸 수 없어요.'],
+        ...(set.switchesReady ? [
+          ['prod_boards', '게시판', '오락실을 뺀 모든 게시판·글·채팅방이 메뉴에서 사라지고 열리지 않아요. 첫 화면과 관리자 화면은 그대로예요.', '운영 서버에서 게시판·글·채팅방을 아무도 볼 수 없어요.'],
+          ['prod_arcade', '오락실', '오락실 게시판·글과 게임이 메뉴에서 사라지고, 게임 주소로 바로 들어와도 열리지 않아요. 하던 판은 끊지 않고 다음에 열 때부터 막혀요.', '운영 서버에서 오락실 게시판과 게임을 아무도 열 수 없어요.'],
+        ] : []),
+      ];
+      body = `<p class="admin-help">운영 서버(${esc(PROD_HOST)})에만 적용돼요. 개발 서버는 늘 모두 켜져 있어요.</p>
+        <ul class="server-list">${switches.map(([key, label, help]) => `
+          <li><div class="server-row">
+            <button type="button" class="pub-switch" data-switch="${key}" role="switch" aria-checked="${set[key]}"><span class="pub-track" aria-hidden="true"><span class="pub-knob"></span></span><span class="pub-label">운영 서버 ${label}</span></button>
+            <strong data-switch-state="${key}">${set[key] ? '켬' : '끔'}</strong></div>
+            <p class="admin-help">끄면 ${help}</p></li>`).join('')}</ul>
+        ${set.switchesReady ? '' : '<p class="admin-help">게시판·오락실 켬/끔은 DB 변경(R0043)이 적용된 뒤에 나와요.</p>'}
+        ${set.updatedAt ? `<p class="admin-help">마지막으로 바꾼 때: ${esc(shortDate(set.updatedAt))}</p>` : ''}`;
+      bind = () => {
+        view.querySelectorAll('[data-switch]').forEach((btn) => btn.addEventListener('click', async () => {
+          const [key, label, , warn] = switches.find(([k]) => k === btn.dataset.switch);
+          const open = btn.getAttribute('aria-checked') !== 'true';
+          const here = key === 'prod_login' && isProdSite() ? '\n지금 이 사이트가 운영 서버라 나도 바로 로그아웃돼요.' : '';
+          if (!open && !confirm(`운영 서버 ${label}을 끌까요?\n${warn}${here}`)) return;
+          try {
+            await withBusy(btn, () => api.adminSetServerSwitch(key, open));
+            toast(`운영 서버 ${label}을 ${open ? '켰어요' : '껐어요'}.`);
+            prodCheckedAt = 0;
+            render();
+          } catch (err) { toast(err.message); }
+        }));
+      };
+    }
+  } else if (tab === 'home') {
+    // 메인화면 관리 (R0037, 2026-12-20 사용자 요청): 그림을 올리고 하나를 골라 첫 화면·탑 영역·유리 사이드바 배경으로 (회원·로그인 전 모두)
+    // 사진은 긴 쪽 2560px JPEG로 줄여 올리고, GIF는 움직임을 지키려고 줄이지 않고 그대로(10MB까지) — 사용자 결정
+    const list = await api.adminHomeImages();
+    if (!isCurrent()) return 'admin';
+    if (!list.ready) {
+      body = '<p class="admin-help">메인화면 관리는 DB 변경(R0037)이 적용된 뒤에 쓸 수 있어요.</p>';
+    } else {
+      const none = !list.items.some((x) => x.current);
+      const size = (b) => (b ? (b >= 1048576 ? `${(b / 1048576).toFixed(1)}MB` : `${Math.round(b / 1024)}KB`) : '');
+      const card = (x) => `
+        <li class="home-img-card${x.current ? ' current' : ''}" data-home-id="${x.id}">
+          <img src="${esc(x.url)}" alt="그림 크게 보기" loading="lazy" data-home-zoom>
+          ${list.nameReady ? `<div class="home-img-title">${esc(x.name || '이름 없음')}${x.effect === 'snow' ? ' ❄' : ''}</div>
+          <form class="home-img-edit" data-home-edit="${x.id}" hidden>
+            <input class="input" name="name" maxlength="30" value="${esc(x.name)}" placeholder="그림 이름 (예: 겨울 산)" aria-label="그림 이름">
+            <label class="home-img-snow"><input type="checkbox" name="snow"${x.effect === 'snow' ? ' checked' : ''}> ❄ 첫 화면에 눈 내림</label>
+            <label class="btn btn-small home-img-replace" for="home-replace-${x.id}">🖼 그림 바꾸기</label>
+            <input type="file" id="home-replace-${x.id}" name="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+            <span class="admin-help home-img-picked" aria-live="polite"></span>
+            <button class="btn btn-small btn-primary" type="submit">저장</button>
+            <button class="btn btn-small" type="button" data-home-edit-cancel>취소</button>
+          </form>` : `<div class="home-img-title">${esc(x.name || '이름 없음')}</div>`}
+          <div class="home-img-info">${x.mime === 'image/gif' ? '<span class="home-img-gif">GIF</span>' : ''}${x.width && x.height ? `${x.width}×${x.height}` : ''} ${esc(size(x.bytes))}</div>
+          <div class="home-img-actions">${x.current ? '<span class="home-img-using">사용 중</span>' : `<button class="btn btn-small btn-primary" type="button" data-home-use="${x.id}">이 그림 쓰기</button>`}
+            ${list.nameReady ? `<button class="btn btn-small" type="button" data-home-edit-open="${x.id}">수정</button>` : ''}
+            <button class="btn btn-small btn-danger" type="button" data-home-del="${x.id}">삭제</button></div>
+        </li>`;
+      body = `
+      <p class="admin-help">올린 그림 가운데 하나를 고르면 <strong>첫 화면 그림·위쪽 하늘 띠·사이드바 유리 배경</strong>이 그 그림으로 바뀌어요 (회원·로그인 전 모두). 사진은 긴 쪽 2560px로 줄여 올리고, <strong>GIF는 움직이도록 그대로</strong> 올려요(10MB까지, 크면 첫 화면이 느려질 수 있어요).</p>
+      <div class="admin-add home-img-add">
+        <label class="btn btn-primary" for="home-img-file">＋ 그림 올리기</label>
+        <input type="file" id="home-img-file" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+        <span class="admin-help" id="home-img-status" role="status"></span>
+      </div>
+      <ul class="home-img-grid">
+        <li class="home-img-card${none ? ' current' : ''}" data-home-id="default">
+          <img src="img/beach_soft.gif" alt="그림 크게 보기" loading="lazy" data-home-zoom>
+          <div class="home-img-title">여름 바다</div>
+          <div class="home-img-info">사이트 기본 그림 · GIF<br><span class="admin-help">로그인 전에는 같은 그림의 멈춘 사진</span></div>
+          <div class="home-img-actions">${none ? '<span class="home-img-using">사용 중</span>' : '<button class="btn btn-small" type="button" data-home-use="default">기본 그림 쓰기</button>'}</div>
+        </li>
+        ${list.items.map(card).join('')}
+      </ul>`;
+      bind = () => {
+        const status = view.querySelector('#home-img-status');
+        view.querySelector('#home-img-file').addEventListener('change', async (e) => {
+          const file = e.currentTarget.files?.[0];
+          e.currentTarget.value = '';
+          if (!file) return;
+          status.textContent = '올리는 중…';
+          try {
+            const { blob, meta } = await prepareHomeFile(file);
+            await api.adminUploadHomeImage(blob, meta);
+            toast('그림을 올렸어요. "이 그림 쓰기"를 누르면 첫 화면이 바뀌어요.');
+            render();
+          } catch (err) { status.textContent = ''; toast(err.message); }
+        });
+        // 이름·눈 내림 저장 (R0038)
+        view.querySelector('.home-img-grid').addEventListener('submit', async (e) => {
+          const form = e.target.closest('[data-home-edit]');
+          if (!form) return;
+          e.preventDefault();
+          try {
+            const id = Number(form.dataset.homeEdit);
+            const input = { name: form.elements.name.value, effect: form.elements.snow.checked ? 'snow' : 'none' };
+            const file = form.elements.file.files?.[0];
+            await withBusy(form.querySelector('button[type="submit"]'), async () => {
+              if (file) {
+                const { blob, meta } = await prepareHomeFile(file);
+                const wasCurrent = form.closest('.home-img-card').classList.contains('current');
+                await api.adminReplaceHomeImage(id, blob, meta, { ...input, wasCurrent, nameReady: true });
+              } else {
+                await api.adminUpdateHomeImage(id, input);
+              }
+            });
+            toast(file ? '그림을 바꿨어요.' : '그림 이름·효과를 저장했어요.');
+            await applyHomeImage();
+            if (file) render();
+          } catch (err) { toast(err.message); }
+        });
+        view.querySelector('.home-img-grid').addEventListener('change', (e) => {
+          const f = e.target.closest('input[name="file"]');
+          if (f) f.form.querySelector('.home-img-picked').textContent = f.files?.[0] ? `${f.files[0].name} (저장하면 바뀌어요)` : '';
+        });
+        view.querySelector('.home-img-grid').addEventListener('click', async (e) => {
+          // 그림을 누르면 전체 보기, 다시 누르면(또는 Esc) 원래 화면으로
+          const zoom = e.target.closest('[data-home-zoom]');
+          if (zoom) { openHomeImageFull(zoom.src); return; }
+          const open = e.target.closest('[data-home-edit-open]');
+          const cancel = e.target.closest('[data-home-edit-cancel]');
+          if (open || cancel) {
+            const card = e.target.closest('.home-img-card');
+            const form = card.querySelector('.home-img-edit');
+            form.hidden = !open;
+            card.querySelector('[data-home-edit-open]').hidden = !!open;
+            if (open) form.elements.name.focus();
+            return;
+          }
+          const use = e.target.closest('[data-home-use]');
+          const del = e.target.closest('[data-home-del]');
+          if (!use && !del) return;
+          try {
+            if (use) {
+              await withBusy(use, () => api.adminSetHomeImage(use.dataset.homeUse === 'default' ? null : Number(use.dataset.homeUse)));
+              toast('첫 화면 그림을 바꿨어요.');
+            } else {
+              if (!confirm('이 그림을 지울까요? 쓰고 있던 그림이면 기본 그림으로 돌아가요.')) return;
+              await withBusy(del, () => api.adminDeleteHomeImage(Number(del.dataset.homeDel)));
+              toast('그림을 지웠어요.');
+            }
+            await applyHomeImage();
+            render();
+          } catch (err) { toast(err.message); }
+        });
+      };
+    }
   } else {
     // 게시판 탭: 관리자는 비공개 게시판도 모두 보인다
     // 2026-12-04 사용자 지시 "게시판 관리 페이지는 수정 페이지가 별도로 … 리스트에서 아이디는 빼고 종류 아이콘에 게시판명·글 수·잠김 여부까지,
@@ -2992,7 +3219,7 @@ async function renderAdmin(params, isCurrent) {
         <tbody>${BOARDS.map((b) => `
           <tr data-board="${esc(b.slug)}" data-depth="${b.depth}" data-parent="${esc(b.parent ?? '')}" class="depth-${b.depth}">
             <td class="drag-col"><button type="button" class="drag-handle" data-handle="${esc(b.slug)}" aria-label="${esc(b.name)} 게시판 옮기기 (끌거나 Alt+화살표)" title="끌어서 옮기기 (키보드: Alt+화살표)"><span aria-hidden="true">⠿</span></button></td>
-            <td class="board-name-cell"><span class="tree-indent">${b.depth > 1 ? '<span class="tree-mark" aria-hidden="true">└</span>' : ''}<span class="board-kind" title="${esc(kindOf(b).label)}">${kindOf(b).icon}<span class="sr-only">${esc(kindOf(b).label)}</span></span><span class="board-name-text">${esc(b.name)}</span></span>${b.depth > 1 ? `<span class="sr-only"> (${b.depth}단계, 상위 ${esc(boardName(b.parent))})</span>` : ''}</td>
+            <td class="board-name-cell"><span class="tree-indent">${b.depth > 1 ? '<span class="tree-mark" aria-hidden="true">└</span>' : ''}${BOARDS.some((c) => c.parent === b.slug) ? `<button type="button" class="tree-toggle" data-tree-toggle="${esc(b.slug)}" aria-expanded="true" aria-label="${esc(b.name)} 하위 게시판 접기" title="하위 게시판 접기">▾</button>` : '<span class="tree-toggle-space" aria-hidden="true"></span>'}<span class="board-kind" title="${esc(kindOf(b).label)}">${kindOf(b).icon}<span class="sr-only">${esc(kindOf(b).label)}</span></span><span class="board-name-text">${esc(b.name)}</span></span>${b.depth > 1 ? `<span class="sr-only"> (${b.depth}단계, 상위 ${esc(boardName(b.parent))})</span>` : ''}</td>
             <td class="num nowrap board-count">${esc(countText(b))}</td>
             <td class="nowrap board-lock">${b.isPrivate ? '<span title="비공개">🔒<span class="sr-only">비공개</span></span>' : '<span class="sr-only">공개</span>'}</td>
             <td><div class="actions">
@@ -3029,6 +3256,40 @@ async function renderAdmin(params, isCurrent) {
       </section>`;
       bind = () => {
         const rowBoard = (el) => BOARDS.find((b) => b.slug === el.closest('[data-board]').dataset.board);
+        // 상위 게시판 줄을 누르거나 ▾/▸ 단추로 하위 게시판 줄을 접고 편다 (2026-12-20 사용자 요청). 접은 것은 이 기기에 기억
+        const TREE_KEY = 'ttt-admin-board-closed';
+        let treeClosed;
+        try { treeClosed = new Set(JSON.parse(localStorage.getItem(TREE_KEY) || '[]')); } catch { treeClosed = new Set(); }
+        const table = view.querySelector('.board-table');
+        const applyTree = () => {
+          for (const tr of table.querySelectorAll('tr[data-board]')) {
+            tr.hidden = ancestorsOf(BOARDS, tr.dataset.board).some((a) => treeClosed.has(a));
+            const btn = tr.querySelector('[data-tree-toggle]');
+            if (!btn) continue;
+            const closed = treeClosed.has(tr.dataset.board);
+            btn.textContent = closed ? '▸' : '▾';
+            btn.setAttribute('aria-expanded', String(!closed));
+            btn.title = closed ? '하위 게시판 펼치기' : '하위 게시판 접기';
+            btn.setAttribute('aria-label', `${rowBoard(btn)?.name ?? ''} 하위 게시판 ${closed ? '펼치기' : '접기'}`);
+            tr.classList.toggle('tree-closed', closed);
+          }
+        };
+        const toggleTree = (slug) => {
+          if (treeClosed.has(slug)) treeClosed.delete(slug); else treeClosed.add(slug);
+          try { localStorage.setItem(TREE_KEY, JSON.stringify([...treeClosed])); } catch { /* 무시 */ }
+          applyTree();
+        };
+        applyTree();
+        table.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-tree-toggle]');
+          if (btn) { e.preventDefault(); toggleTree(btn.dataset.treeToggle); return; }
+          // 상위 게시판 줄의 이름 칸을 눌러도 접고 편다 (단추·링크가 아닌 곳)
+          // (줄 끌기가 누름을 표로 모아 받아 e.target이 표가 될 수 있어, 누른 자리의 요소로 찾는다)
+          const at = e.target === table ? document.elementFromPoint(e.clientX, e.clientY) : e.target;
+          const cell = at?.closest?.('.board-name-cell');
+          const toggle = cell?.querySelector('[data-tree-toggle]');
+          if (toggle && !at.closest('a, button')) toggleTree(toggle.dataset.treeToggle);
+        });
         // 줄을 꾹 눌러 끌어서 순서·상하위 바꾸기 (js/board-drag.js). 상위 칸이 없는 DB(R0008 전)에서는 순서만
         const live = view.querySelector('#board-drag-live');
         adminCleanup = enableBoardDrag({
@@ -3080,16 +3341,14 @@ async function renderAdmin(params, isCurrent) {
     }
   }
 
-  // 제목 오른쪽: Chat Api 단추 = Edge Function ttt001md-api의 CHAT 루틴 (작업 로그 64·65장)
-  view.innerHTML = `<div class="write-head admin-head"><h1 class="write-title">⚙️ 관리자</h1>
-      ${routineMdHtml()}</div>${tabs}${body}`;
+  // 제목 오른쪽 Chat Api 단추는 없앴다 (2026-12-20 사용자 요청). Claude Chat 채팅방 이름 줄의 단추는 그대로
+  view.innerHTML = `<div class="write-head admin-head"><h1 class="write-title">⚙️ 관리자</h1></div>${tabs}${body}`;
   bind();
-  bindRoutineMd(view, isCurrent);
   document.title = '관리자 - J-Board';
   return 'admin';
 }
 
-// "🤖 Chat Api" 단추 모양 (관리자 화면 제목 오른쪽, Claude Chat 채팅방 이름 오른쪽 끝)
+// "🤖 Chat Api" 단추 모양 (Claude Chat 채팅방 이름 오른쪽 끝. 관리자 화면 제목 오른쪽 단추는 2026-12-20 없앰)
 const routineMdHtml = () => `<div class="routine-md"><button type="button" class="btn btn-small" id="routine-md-btn">🤖 Chat Api</button>
       <span class="routine-md-result" id="routine-md-result" role="status" aria-live="polite"></span></div>`;
 
@@ -3150,7 +3409,9 @@ let renderSeq = 0;
 // 통계(회원·글·댓글 수, 게시판별 글 수·방 수)
 // 채팅형 게시판의 방 수: 서식 채팅(R0004 뒤)이면 "내가 볼 수 있는 방"만 센 수로 바꾼다 (마감·종료 방은 참가자·관리자만 본다)
 async function loadStats() {
+  const todayPromise = loadToday().catch(() => null);
   const stats = await api.stats();
+  stats.today = await todayPromise;
   // 모아 보기 방식(R0010 뒤): 채팅·오락실 게시판 숫자 = 모아 보는 수
   if (api.collectionsReady()) stats.collections = await api.collectionCounts(chatGuest());
   if (api.chatBoardsReady()) {
@@ -3158,6 +3419,22 @@ async function loadStats() {
     if (counts) stats.rooms = counts;
   }
   return stats;
+}
+// 메뉴 숫자 = 오늘(한국 시간) 새 글 수, 캘린더는 오늘 일정 수 (2026-12-20 사용자 요청). DB 변경 없이 오늘 글·일정을 읽어 센다
+async function loadToday() {
+  if (document.body.hasAttribute('data-anon')) return null;
+  const today = kstToday();
+  const out = todayFromPosts(await api.todayPosts(kstIso(today)), { trash: TRASH_BOARD });
+  out.calendars = {};
+  const cals = BOARDS.filter((b) => (b.type ?? DEFAULT_BOARD_TYPE) === 'calendar').map((b) => b.slug);
+  if (cals.length && api.calendarReady()) {
+    const events = await api.listEvents({ boards: cals, from: today, to: today }).catch(() => []);
+    for (const o of eventsOnDay(expandEvents(events, today, today), today)) {
+      const slug = o.ev.post?.board;
+      if (slug) out.calendars[slug] = (out.calendars[slug] ?? 0) + 1;
+    }
+  }
+  return out;
 }
 let lastStats = null; // 직전 통계 (새 통계를 받기 전까지 메뉴를 비워 두지 않도록)
 
@@ -3195,18 +3472,24 @@ async function render() {
 
   // 화면 이름 (CSS가 쓴다, J-Board 버전 2): home = 첫 화면(메인 그림이 화면 가득), room = 채팅방(휴대폰에서 대화만 화면 가득), 그 밖 = 주소 이름
   const home = name === 'board' && arg === undefined;
-  document.body.dataset.screen = home ? 'home' : name === 'room' ? 'room' : name;
+  // 첫 화면에서 검색하면(#/?q=) 그림 화면이 아니라 전체 게시판 검색 결과 목록을 보인다 (2026-12-20 사용자 신고 "메인 화면에서 검색하면 변화 없음")
+  const homeHero = home && !params.get('q') && !params.get('page');
+  document.body.dataset.screen = homeHero ? 'home' : name === 'room' ? 'room' : home ? 'board' : name;
   document.body.classList.remove('menu-hide');
+  closeDrawer(); // 휴대폰 사이드바 서랍은 화면을 옮기면 닫는다
   // 화면 전환 중 표시 (이전 화면이 남아 있으면 잠깐 흐리게)
   view.setAttribute('aria-busy', 'true');
   // 로그인하지 않은 사람(비로그인·비회원 이름만 정한 사람)은 메인 그림 외에는 아무것도 못 본다 (2026-12-17 사용자 요청, 작업 로그 106장)
   // body[data-anon]이 있으면 CSS가 게시판 메뉴·"게시판 보기"를 숨긴다. 로그인·회원가입 화면만 열려 있고, 다른 주소는 회원 로그인으로 보낸다
+  await checkProdSettings(name === 'login' || name === 'signup');
+  await leaveIfLoginClosed();
   const me = await api.currentUser().catch(() => null);
   if (!isCurrent()) return;
   // window.__tttAllowAnon: 화면 시험이 비로그인 막기를 끄는 스위치 (window.__tttChatAutoFit처럼 시험 전용)
   const gate = !me && !window.__tttAllowAnon;
   document.body.toggleAttribute('data-anon', gate);
-  if (gate && !home && name !== 'login' && name !== 'signup' && name !== 'post' && !(name === 'board' && arg === ARCADE_BOARD && hasArcadeBoard())) {
+  const closed = closedText(name, arg, params);
+  if (gate && !closed && !home && name !== 'login' && name !== 'signup' && name !== 'post' && !(name === 'board' && arg === ARCADE_BOARD && hasArcadeBoard())) {
     view.removeAttribute('aria-busy');
     location.replace(memberLoginHref(location.hash || '#/'));
     return;
@@ -3218,7 +3501,8 @@ async function render() {
 
   let active = 'all';
   try {
-    if (name === 'post') active = await renderPost(arg, isCurrent);
+    if (closed) view.innerHTML = closedHtml(closed);
+    else if (name === 'post') active = await renderPost(arg, isCurrent);
     else if (name === 'write') active = await renderForm({ board: params.get('board') }, isCurrent);
     else if (name === 'edit') active = await renderForm({ editId: arg }, isCurrent);
     else if (name === 'login') active = await renderLogin(params, isCurrent);
@@ -3229,7 +3513,6 @@ async function render() {
     else if (name === 'admin') active = await renderAdmin(params, isCurrent);
     else if (home && (!me || (!params.get('q') && !params.get('page')))) active = renderHome();
     else active = await renderList(name === 'board' ? arg ?? 'all' : 'all', params, isCurrent, { home });
-    if (name === 'board' && arg && isCurrent()) await addBoardAlert(arg, params, isCurrent);
   } catch (err) {
     if (isCurrent()) {
       view.innerHTML = `
@@ -3244,28 +3527,118 @@ async function render() {
   const navUser = await userPromise;
   // 회원 로그인 상태면 움직이는 메인 그림(GIF), 비회원·비로그인은 정지 그림 (CSS `body[data-member]`, 2026-12-16 사용자 요청)
   if (navUser) document.body.dataset.member = '1'; else delete document.body.dataset.member;
+  updateGlassInk(); // 회원·비회원 그림이 달라 유리 글씨색을 다시 고른다
   renderAuthNav(navUser);
   renderSidebar(await statsPromise, active);
-  if (isCurrent()) window.scrollTo(0, 0);
+  syncTopSearch(params);
+  refreshHomeSnow(); // 첫 화면으로 오면 눈 내림을 다시 깨운다 (다른 화면에서는 멈춰 있음)
+  if (isCurrent()) window.scrollTo(0, takeDocScroll()); // 문서를 보고 돌아온 목록은 보던 위치
 }
 
-// 게시판 제목 옆 알림 단추 (R0032, 기획 v1.7): 회원 + 일반·문서·캘린더 게시판. ?alerts=1로 오면 판을 바로 연다 (내 정보 → 알림에서 누를 때)
-async function addBoardAlert(slug, params, isCurrent) {
-  if (!api.calendarReady()) return;
-  const board = BOARDS.find((b) => b.slug === slug);
-  const title = view.querySelector('.board-title, .cal-title');
-  if (!board || !title || title.querySelector('#board-alert')) return;
-  const html = boardAlertButtonHtml(board, {});
-  if (!html || !(await api.currentUser())) return;
-  const alerts = await api.boardAlerts();
-  if (!isCurrent()) return;
-  title.insertAdjacentHTML('beforeend', boardAlertButtonHtml(board, alerts));
-  bindBoardAlert(title.querySelector('#board-alert-wrap'), { api, board, alerts, toast, open: params.get('alerts') === '1' });
+// 첫 화면(메인) 그림 (R0037, 2026-12-20 사용자 요청 "메인화면 관리"): 관리자가 고른 그림을 회원·로그인 전 모두에게
+// <html class="custom-home"> + --home-image → CSS가 첫 화면·탑 영역·채팅방 띠·유리 사이드바 배경에 쓴다. 고른 것이 없으면 사이트 기본 그림(회원은 움직이는 GIF)
+// 새로 고칠 때 기본 그림이 잠깐 보이지 않게 마지막 주소를 이 기기에 기억해 먼저 쓴다
+const HOME_IMAGE_KEY = 'jb-home-image';
+const HOME_EFFECT_KEY = 'jb-home-effect';
+// 메인화면 관리: 고른 파일을 올릴 모양으로 (GIF는 그대로, 사진은 긴 쪽 2560px JPEG로 줄임)
+async function prepareHomeFile(file) {
+  const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
+  if (isGif) return { blob: file, meta: { mime: 'image/gif', ...(await imageSize(file)) } };
+  const { prepareImage, IMAGE_RULES } = await import('./image-upload.js');
+  const ready = await prepareImage(file, { ...IMAGE_RULES, maxSide: 2560, maxBytes: 10 * 1024 * 1024 });
+  return { blob: ready.blob, meta: { mime: 'image/jpeg', width: ready.width, height: ready.height } };
 }
 
-// 휴대폰: 아래로 내리면 위쪽 게시판 메뉴 줄을 숨기고, 위로 올리면 다시 보인다 (인스타처럼, 기획 3-4의 4)
+// 메인화면 관리: 그림 전체 보기 (누르면 닫힘, Esc로도)
+function openHomeImageFull(src) {
+  const box = document.createElement('div');
+  box.className = 'home-img-full';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-label', '그림 전체 보기 (누르면 닫혀요)');
+  const img = document.createElement('img');
+  img.src = src; img.alt = '';
+  box.append(img);
+  const close = () => { box.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (ev) => { if (ev.key === 'Escape') close(); };
+  box.addEventListener('click', close);
+  document.addEventListener('keydown', onKey);
+  document.body.append(box);
+}
+
+function setHomeImage(url, effect = 'none') {
+  const root = document.documentElement;
+  setHomeSnow(Boolean(url) && effect === 'snow'); // 고른 그림이 "눈 내림"이면 첫 화면에 눈 (R0038)
+  try { if (url && effect === 'snow') localStorage.setItem(HOME_EFFECT_KEY, 'snow'); else localStorage.removeItem(HOME_EFFECT_KEY); } catch { /* 무시 */ }
+  if (url) { root.style.setProperty('--home-image', `url("${String(url).replace(/["\\\n]/g, '')}")`); root.classList.add('custom-home'); }
+  else { root.style.removeProperty('--home-image'); root.classList.remove('custom-home'); }
+  try { if (url) localStorage.setItem(HOME_IMAGE_KEY, url); else localStorage.removeItem(HOME_IMAGE_KEY); } catch { /* 무시 */ }
+  updateGlassInk();
+}
+async function applyHomeImage() {
+  const cur = await api.currentHomeImage().catch(() => undefined);
+  if (cur === undefined) return; // 못 읽으면 그대로
+  setHomeImage(cur?.url ?? null, cur?.effect ?? 'none');
+}
+// 그림 파일의 가로·세로 (GIF는 줄이지 않으므로 크기만 잰다)
+function imageSize(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { resolve({ width: img.naturalWidth, height: img.naturalHeight }); URL.revokeObjectURL(url); };
+    img.onerror = () => { resolve({}); URL.revokeObjectURL(url); };
+    img.src = url;
+  });
+}
+
+// 머리 줄 돋보기 검색 (2026-12-20 사용자 요청): 누르면 검색칸이 왼쪽으로 스르르 넓어진다. 지금 게시판 안에서 찾고, 첫 화면·게시판이 아닌 화면은 전체 글
+function searchTarget() {
+  const { name, arg } = parseRoute();
+  if (name === 'board' && arg && arg !== 'all' && BOARDS.some((b) => b.slug === arg)) return arg;
+  if (name === 'board') return null; // 첫 화면 = 전체 글
+  return menuActive && BOARDS.some((b) => b.slug === menuActive) ? menuActive : null;
+}
+function setTopSearch(open, { focus = true } = {}) {
+  const form = document.getElementById('top-search');
+  if (!form) return;
+  form.classList.toggle('open', open);
+  const input = form.querySelector('input');
+  input.tabIndex = open ? 0 : -1;
+  form.querySelector('#top-search-btn').setAttribute('aria-expanded', String(open));
+  if (open && focus) input.focus({ preventScroll: true });
+}
+// 화면을 그릴 때마다: 검색어가 있으면 열린 채 검색어를 보이고, 안내 글을 지금 찾을 곳으로
+function syncTopSearch(params) {
+  const input = document.getElementById('top-search-input');
+  if (!input) return;
+  const slug = searchTarget();
+  input.placeholder = slug ? `${boardName(slug)}에서 검색` : '전체 글 검색';
+  const q = params?.get('q') ?? '';
+  input.value = q;
+  setTopSearch(Boolean(q), { focus: false });
+}
+function initTopSearch() {
+  const form = document.getElementById('top-search');
+  if (!form) return;
+  const input = form.querySelector('input');
+  const go = () => {
+    const keyword = input.value.trim();
+    const slug = searchTarget();
+    location.hash = slug ? boardHref(slug, { q: keyword }) : keyword ? `#/?q=${encodeURIComponent(keyword)}` : '#/';
+  };
+  form.querySelector('#top-search-btn').addEventListener('click', () => {
+    if (!form.classList.contains('open')) setTopSearch(true);
+    else if (input.value.trim()) go();
+    else setTopSearch(false);
+  });
+  form.addEventListener('submit', (e) => { e.preventDefault(); go(); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { input.value = ''; setTopSearch(false); form.querySelector('#top-search-btn').focus(); } });
+  // 비어 있는 채 다른 곳을 누르면 닫는다
+  input.addEventListener('blur', () => setTimeout(() => { if (!input.value.trim() && !form.contains(document.activeElement)) setTopSearch(false); }, 150));
+}
+
+// 휴대폰: 아래로 내리면 왼쪽 위 ☰ 단추를 숨기고, 위로 올리면 다시 보인다 (인스타처럼, 기획 3-4의 4. 2026-12-20부터 메뉴 줄 대신 ☰)
 function watchMenuScroll() {
-  const phone = window.matchMedia?.(PHONE_MENU);
+  const phone = window.matchMedia?.('(max-width: 760px)');
   let lastY = window.scrollY;
   let frame = 0;
   window.addEventListener('scroll', () => {
@@ -3273,7 +3646,7 @@ function watchMenuScroll() {
     frame = requestAnimationFrame(() => {
       frame = 0;
       const y = window.scrollY;
-      const hide = Boolean(phone?.matches) && y > lastY + 4 && y > 160 && !document.querySelector('.menu-pop');
+      const hide = Boolean(phone?.matches) && y > lastY + 4 && y > 160 && !document.body.classList.contains('side-drawer');
       if (hide) document.body.classList.add('menu-hide');
       else if (y < lastY - 4 || y < 160) document.body.classList.remove('menu-hide');
       if (Math.abs(y - lastY) > 4) lastY = y;
@@ -3283,6 +3656,7 @@ function watchMenuScroll() {
 
 function start() {
   if (!window.supabase?.createClient) {
+    delete document.body.dataset.screen; // 안내 글이 보이게 (메인 그림 화면은 본문을 숨긴다)
     view.innerHTML = '<div class="empty"><p>필요한 파일을 불러오지 못했어요. 새로고침해 주세요.</p></div>';
     return;
   }
@@ -3296,12 +3670,13 @@ function start() {
   window.addEventListener('hashchange', render);
   watchMenuScroll();
   startPush(); // 서비스 워커(알림)·앱 설치 (R0032)
-  // 첫 화면의 "게시판 보기 ↓": 그림 아래 게시판 메뉴로 내려간다
-  document.getElementById('hero-down')?.addEventListener('click', (e) => {
-    e.preventDefault();
-    const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    (document.querySelector('.layout') ?? view).scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
-  });
+  // 유리 사이드바 (2026-12-20): 접기·펼치기·끌기·휴대폰 서랍. "게시판 보기 ↓"는 없앴다
+  initSidebar({ onCollapsedGroup: openMenuGroup, onOpenGroup: openMenuGroup });
+  initTopSearch();
+  findFitness(); // 메뉴의 J-Fitness 바로가기
+  startHomeWidget(); // 첫 화면 오른쪽 위 시간·서울 날씨
+  try { const saved = localStorage.getItem(HOME_IMAGE_KEY); if (saved && /^https:\/\//.test(saved)) setHomeImage(saved, localStorage.getItem(HOME_EFFECT_KEY) || 'none'); } catch { /* 무시 */ }
+  applyHomeImage(); // 관리자가 고른 첫 화면 그림 (R0037)
   api.loadBoards().catch(() => {}).finally(() => {
     render();
     syncGuestNick();

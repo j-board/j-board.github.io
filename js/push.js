@@ -1,10 +1,11 @@
 // 웹 푸시 기기·웹앱 설치 (R0032, 기획 v1.7 "내 정보 → 알림": 기기 관리 + 게시판별 설정 모아 보기)
 // 서비스 워커 sw.js를 등록하고, 회원 정보 화면의 "알림"·"앱 설치" 칸과 캘린더 위 설치 띠를 그린다
-import { ALERT_ITEMS, BOARDS, boardTypeInfo } from './api.js';
+import { ALERT_ITEMS, BOARDS, boardTypeInfo, alertItemsFor } from './api.js';
+import { hasUnsavedInput } from './writing.js';
 
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 let installPrompt = null; // 크롬이 주는 "앱 설치" 이벤트 (나중에 단추로 띄운다)
-const BANNER_KEY = 'jb-install-banner-closed'; // 설치 띠를 닫은 때 (30일 동안 안 보임)
+const INSTALLED_KEY = 'jb-installed'; // 이 기기에서 앱으로 설치한 적이 있음 (브라우저로 열어도 "설치됨"으로 보이게)
 
 // 알림을 받을 수 없는 까닭 (되면 '')
 export function pushUnsupported() {
@@ -17,8 +18,12 @@ export function pushUnsupported() {
   return '';
 }
 export function isStandalone() {
-  return Boolean(window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true);
+  const on = Boolean(window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true);
+  if (on) markInstalled();
+  return on;
 }
+function markInstalled() { try { localStorage.setItem(INSTALLED_KEY, '1'); } catch { /* 무시 */ } }
+function wasInstalled() { try { return localStorage.getItem(INSTALLED_KEY) === '1'; } catch { return false; } }
 const isAndroid = () => /Android/i.test(navigator.userAgent);
 const isSamsung = () => /SamsungBrowser/i.test(navigator.userAgent);
 
@@ -29,11 +34,13 @@ export function startPush() {
     installPrompt = e;
     document.dispatchEvent(new CustomEvent('jb-install-ready'));
   });
-  window.addEventListener('appinstalled', () => { installPrompt = null; document.dispatchEvent(new CustomEvent('jb-install-ready')); });
+  window.addEventListener('appinstalled', () => { markInstalled(); installPrompt = null; document.dispatchEvent(new CustomEvent('jb-install-ready')); });
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
   navigator.serviceWorker.register('sw.js', { scope: './' }).catch((err) => console.warn('서비스 워커 등록 실패', err));
   navigator.serviceWorker.addEventListener('message', (e) => {
-    if (e.data?.type === 'open' && typeof e.data.url === 'string' && e.data.url.startsWith('#/')) location.hash = e.data.url;
+    if (e.data?.type !== 'open' || typeof e.data.url !== 'string' || !e.data.url.startsWith('#/') || e.data.url === location.hash) return;
+    if (hasUnsavedInput() && !confirm('쓰던 내용이 있어요. 알림 화면으로 가면 사라져요.\n이동할까요? (취소해도 알림은 🔔 알림함에 남아요)')) return;
+    location.hash = e.data.url;
   });
 }
 
@@ -98,7 +105,8 @@ export async function mountPushSettings(box, { api, toast }) {
   const [sub, devices, alerts] = await Promise.all([why ? null : currentSub().catch(() => null), api.pushMyDevices().catch(() => []), api.boardAlerts().catch(() => ({}))]);
   const on = Boolean(sub && Notification.permission === 'granted' && devices.some((d) => d.endpoint === sub.endpoint));
   const perm = why ? 'unsupported' : Notification.permission;
-  const boards = Object.entries(alerts).filter(([, set]) => set.size);
+  // 내가 볼 수 있는 게시판(BOARDS) 중 알림 항목이 있는 것 모두 (휴지통 제외). 켠 게시판만이 아니라 전부 보인다
+  const boards = api.calendarReady() ? BOARDS.filter((b) => b.slug !== 'trash' && alertItemsFor(b.type ?? 'normal').length) : [];
   box.innerHTML = `
     <h3 class="acc-sub" id="push">🔔 알림</h3>
     ${why ? `<p class="hint" id="push-why">${esc(why)}</p>` : `
@@ -112,11 +120,17 @@ export async function mountPushSettings(box, { api, toast }) {
     <h4 class="acc-sub2">내 기기 (${devices.length})</h4>
     ${devices.length ? `<ul class="push-devices" id="push-devices">${devices.map((d) => `<li><span>${d.endpoint === sub?.endpoint ? '📱 이 기기 · ' : '💻 '}${esc(deviceName(d.user_agent))}<small>마지막 알림 ${esc(shortTime(d.last_ok_at))}</small></span>
       <button type="button" class="btn btn-small btn-ghost" data-device="${d.id}">지우기</button></li>`).join('')}</ul>` : '<p class="hint" id="push-no-device">알림을 받는 기기가 없어요. 위에서 이 기기 알림을 켜 주세요.</p>'}
-    <h4 class="acc-sub2">게시판별 알림 (켠 게시판)</h4>
-    ${boards.length ? `<ul class="push-boards" id="push-boards">${boards.map(([slug, set]) => {
-      const b = BOARDS.find((x) => x.slug === slug);
-      return `<li><a href="#/board/${encodeURIComponent(slug)}?alerts=1">${esc(boardTypeInfo(b?.type).icon ?? '')} ${esc(b?.name ?? slug)}<small>${[...set].map((i) => esc(ALERT_ITEMS[i]?.label ?? i)).join(' · ')}</small></a></li>`;
-    }).join('')}</ul>` : '<p class="hint" id="push-no-board">아직 켠 게시판이 없어요. 게시판 제목 옆 🔕 단추에서 켜요 (기본은 꺼짐, 내가 쓴 글은 알리지 않아요).</p>'}
+    <h4 class="acc-sub2">게시판별 알림</h4>
+    ${boards.length ? `<ul class="push-boards" id="push-boards">${boards.map((b) => {
+      const set = alerts[b.slug] ?? new Set();
+      const items = alertItemsFor(b.type ?? 'normal');
+      const isOn = items.some((i) => set.has(i));
+      const multi = items.length > 1;
+      return `<li data-slug="${esc(b.slug)}"><a href="#/board/${encodeURIComponent(b.slug)}">${esc(boardTypeInfo(b.type).icon ?? '')} ${esc(b.name)}${multi ? '' : `<small>${items.map((i) => esc(ALERT_ITEMS[i].label)).join(' · ')}</small>`}</a>
+        <button type="button" class="pub-switch" role="switch" data-board="${esc(b.slug)}" aria-checked="${isOn}" aria-label="${esc(b.name)} 알림 ${isOn ? '켜짐' : '꺼짐'}"><span class="pub-track" aria-hidden="true"><span class="pub-knob"></span></span></button>
+        ${multi ? `<div class="push-items">${items.map((i) => `<label class="alert-item"><input type="checkbox" data-board-item="${esc(b.slug)}" value="${i}"${set.has(i) ? ' checked' : ''}><span><strong>${esc(ALERT_ITEMS[i].label)}</strong><small>${esc(ALERT_ITEMS[i].hint)}</small></span></label>`).join('')}</div>` : ''}</li>`;
+    }).join('')}</ul>` : '<p class="hint" id="push-no-board">알림을 켤 수 있는 게시판이 없어요.</p>'}
+    <p class="hint">게시판마다 켜면 그 게시판의 알림 항목이 모두 켜져요 (기본은 꺼짐, 내가 쓴 글은 알리지 않아요). 항목이 여러 개인 게시판(캘린더)은 아래 체크로 나눠 고를 수 있어요.</p>
     <p class="hint">💬 댓글 · 💭 채팅 알림은 다음 단계예요. 알림이 늦거나 안 오면: ① 주소창 왼쪽 아이콘 › 권한 › 알림 허용 ② 폰 설정 › 배터리 › J-Board(또는 크롬) 절전 제외. 알림은 설정한 시각 즈음에 와요(폰이 절전 중이면 조금 늦을 수 있어요). 로그아웃하면 이 기기 알림은 꺼져요.</p>`;
   const redraw = () => mountPushSettings(box, { api, toast });
   box.querySelector('#push-toggle')?.addEventListener('click', async (e) => {
@@ -139,6 +153,38 @@ export async function mountPushSettings(box, { api, toast }) {
       toast(`시험 알림을 보냈어요 (기기 ${r.sent}대). 🔔 알림함에도 남아요.`);
     } catch (err) { toast(err.message); }
     setTimeout(() => { btn.disabled = false; }, 3000);
+  });
+  box.querySelector('#push-boards')?.addEventListener('change', async (e) => {
+    const cb = e.target.closest('[data-board-item]');
+    if (!cb) return;
+    const slug = cb.dataset.boardItem;
+    const b = BOARDS.find((x) => x.slug === slug);
+    cb.disabled = true;
+    try {
+      await api.setBoardAlert(slug, cb.value, cb.checked);
+      const any = [...box.querySelectorAll(`[data-board-item="${slug}"]`)].some((c) => c.checked);
+      const sw = box.querySelector(`.pub-switch[data-board="${slug}"]`);
+      sw?.setAttribute('aria-checked', String(any));
+      sw?.setAttribute('aria-label', `${b?.name ?? slug} 알림 ${any ? '켜짐' : '꺼짐'}`);
+      toast(`${ALERT_ITEMS[cb.value].label} 알림을 ${cb.checked ? '켰어요' : '껐어요'}.`);
+    } catch (err) { cb.checked = !cb.checked; toast(err.message); }
+    cb.disabled = false;
+  });
+  box.querySelector('#push-boards')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.pub-switch[data-board]');
+    if (!btn) return;
+    const slug = btn.dataset.board;
+    const b = BOARDS.find((x) => x.slug === slug);
+    const turnOn = btn.getAttribute('aria-checked') !== 'true';
+    btn.disabled = true;
+    try {
+      for (const i of alertItemsFor(b?.type ?? 'normal')) await api.setBoardAlert(slug, i, turnOn);
+      box.querySelectorAll(`[data-board-item="${slug}"]`).forEach((c) => { c.checked = turnOn; });
+      btn.setAttribute('aria-checked', String(turnOn));
+      btn.setAttribute('aria-label', `${b?.name ?? slug} 알림 ${turnOn ? '켜짐' : '꺼짐'}`);
+      toast(`${b?.name ?? slug} 알림을 ${turnOn ? '켰어요' : '껐어요'}.`);
+    } catch (err) { toast(err.message); }
+    btn.disabled = false;
   });
   box.querySelector('#push-devices')?.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-device]');
@@ -164,8 +210,8 @@ async function runInstall() {
 // 회원 정보의 "📲 앱 설치" 칸
 export function mountInstall(box) {
   const draw = () => {
-    if (isStandalone()) {
-      box.innerHTML = '<h3 class="acc-sub">📲 앱 설치</h3><p class="hint" id="install-done">J-Board를 앱으로 열고 있어요.</p>';
+    if (isStandalone() || wasInstalled()) {
+      box.innerHTML = `<h3 class="acc-sub">📲 앱 설치</h3><p class="hint" id="install-done">${isStandalone() ? 'J-Board를 앱으로 열고 있어요.' : 'J-Board가 이 기기에 설치되어 있어요.'}</p>`;
       return;
     }
     box.innerHTML = `
@@ -177,33 +223,4 @@ export function mountInstall(box) {
   draw();
   document.addEventListener('jb-install-ready', draw);
   return () => document.removeEventListener('jb-install-ready', draw);
-}
-
-// 캘린더 게시판 위 설치 띠 (닫으면 30일 동안 안 보임). 앱으로 열었거나 PC(설치 이벤트도 없음)면 그리지 않는다
-export function installBannerHtml() {
-  if (isStandalone()) return '';
-  try { if (Date.now() - Number(localStorage.getItem(BANNER_KEY) || 0) < 30 * 86_400_000) return ''; } catch { /* 그대로 */ }
-  if (!installPrompt && !isAndroid()) return '';
-  return `<div class="install-banner" id="install-banner" role="region" aria-label="앱 설치">
-      <img src="img/icon-192.png" alt="" width="40" height="40">
-      <span><strong>J-Board를 홈 화면에 설치</strong><small>앱처럼 열리고, 일정 알림을 받을 수 있어요</small></span>
-      <button type="button" class="btn btn-primary btn-small" id="install-banner-btn">설치</button>
-      <button type="button" class="install-close" id="install-banner-close" aria-label="설치 안내 닫기">✕</button>
-    </div>`;
-}
-export function bindInstallBanner(root, toast) {
-  const bar = root.querySelector('#install-banner');
-  if (!bar) return;
-  bar.querySelector('#install-banner-close').addEventListener('click', () => {
-    try { localStorage.setItem(BANNER_KEY, String(Date.now())); } catch { /* 무시 */ }
-    bar.remove();
-  });
-  bar.querySelector('#install-banner-btn').addEventListener('click', async () => {
-    if (await runInstall()) { bar.remove(); return; }
-    const help = document.createElement('p');
-    help.className = 'install-help';
-    help.innerHTML = installHelp();
-    bar.after(help);
-    toast?.('브라우저 메뉴에서 홈 화면에 추가해 주세요.');
-  });
 }
